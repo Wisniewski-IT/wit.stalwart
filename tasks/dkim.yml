@@ -1,0 +1,103 @@
+---
+- name: Ensure DKIM directory exists
+  ansible.builtin.file:
+    path: "{{ stalwart_install_dir }}/etc/dkim"
+    state: directory
+    owner: "{{ stalwart_service_user }}"
+    group: "{{ stalwart_service_group }}"
+    mode: "0750"
+  when: dkim_generate_enable | bool
+  become: true
+
+- name: Check if DKIM private key exists
+  ansible.builtin.stat:
+    path: "{{ dkim_private_key_path }}"
+  register: dkim_priv_stat
+  when: dkim_generate_enable | bool
+  become: true
+
+- name: Generate DKIM private key (2048-bit RSA)
+  ansible.builtin.command: >-
+    openssl genrsa -out {{ dkim_private_key_path }} 2048
+  args:
+    creates: "{{ dkim_private_key_path }}"
+  when:
+    - dkim_generate_enable | bool
+    - not (dkim_priv_stat.stat.exists | default(false))
+  become: true
+
+- name: Set owner and permissions on DKIM private key
+  ansible.builtin.file:
+    path: "{{ dkim_private_key_path }}"
+    owner: "{{ stalwart_service_user }}"
+    group: "{{ stalwart_service_group }}"
+    mode: "0600"
+  when: dkim_generate_enable | bool
+  become: true
+
+- name: Read DKIM private key (for vault storage)
+  ansible.builtin.slurp:
+    path: "{{ dkim_private_key_path }}"
+  register: dkim_private_key_slurp
+  when:
+    - dkim_generate_enable | bool
+    - not (dkim_priv_stat.stat.exists | default(false))
+  become: true
+
+- name: Extract DKIM public key (PEM -> base64 payload)
+  ansible.builtin.shell: |
+    set -euo pipefail
+    openssl rsa -in {{ dkim_private_key_path }} -pubout 2>/dev/null \
+      | awk 'BEGIN{p=0} /-----BEGIN PUBLIC KEY-----/{p=1;next} /-----END PUBLIC KEY-----/{p=0} p {printf $0} END{printf "\\n"}'
+  register: dkim_public_key_cmd
+  changed_when: false
+  when:
+    - dkim_generate_enable | bool
+    - not (dkim_priv_stat.stat.exists | default(false))
+  become: true
+  args:
+    executable: /bin/bash
+
+- name: Normalize DKIM public key
+  ansible.builtin.set_fact:
+    dkim_public_key_clean: "{{ dkim_public_key_cmd.stdout | trim }}"
+  when:
+    - dkim_generate_enable | bool
+    - not (dkim_priv_stat.stat.exists | default(false))
+
+- name: Build domain-specific variable names
+  ansible.builtin.set_fact:
+    dkim_domain_items: "{{ (dkim_domains | default([])) | map('regex_replace','\\.','_') | list }}"
+  when: dkim_generate_enable | bool
+
+- name: Ensure host vault file exists
+  ansible.builtin.file:
+    path: "{{ inventory_dir }}/host_vars/{{ inventory_hostname }}/vault.yml"
+    state: touch
+    mode: "0600"
+  when:
+    - dkim_generate_enable | bool
+    - not (dkim_priv_stat.stat.exists | default(false))
+  delegate_to: localhost
+
+- name: Append DKIM keys to host vault (plaintext, encrypt later)
+  ansible.builtin.blockinfile:
+    path: "{{ inventory_dir }}/host_vars/{{ inventory_hostname }}/vault.yml"
+    marker: "# {mark} DKIM {{ item }}"
+    block: |
+      dkim_private_key_{{ item | regex_replace('\\.','_') }}: |-
+        {{ (dkim_private_key_slurp.content | b64decode).split('\n') | join('\n        ') }}
+      dkim_public_key_{{ item | regex_replace('\\.','_') }}: "{{ dkim_public_key_clean }}"
+    create: yes
+  loop: "{{ dkim_domains | default([]) }}"
+  when:
+    - dkim_generate_enable | bool
+    - not (dkim_priv_stat.stat.exists | default(false))
+  delegate_to: localhost
+
+- name: Stop after generating DKIM keys and updating vault
+  ansible.builtin.fail:
+    msg: "Generated DKIM keys for {{ inventory_hostname }} and appended to host vault. Please encrypt the vault file with ansible-vault and re-run."
+  when:
+    - dkim_generate_enable | bool
+    - not (dkim_priv_stat.stat.exists | default(false))

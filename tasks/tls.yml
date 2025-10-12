@@ -1,0 +1,114 @@
+---
+# Configure TLS certificates for Stalwart
+
+- name: Check certificate file exists
+  ansible.builtin.stat:
+    path: "{{ stalwart_tls_cert_file }}"
+  register: stalwart_tls_cert_stat
+  when: (stalwart_tls_enable | bool) and not (stalwart_acme_enable | bool)
+
+- name: Check private key file exists
+  ansible.builtin.stat:
+    path: "{{ stalwart_tls_key_file }}"
+  register: stalwart_tls_key_stat
+  when: (stalwart_tls_enable | bool) and not (stalwart_acme_enable | bool)
+
+- name: Fail if TLS files are missing
+  ansible.builtin.fail:
+    msg: >-
+      TLS files not found. cert={{ stalwart_tls_cert_file }} exists={{ stalwart_tls_cert_stat.stat.exists | default(false) }},
+      key={{ stalwart_tls_key_file }} exists={{ stalwart_tls_key_stat.stat.exists | default(false) }}
+  when: >-
+    (stalwart_tls_enable | bool) and (not (stalwart_acme_enable | bool)) and (
+      not (stalwart_tls_cert_stat.stat.exists | default(false)) or
+      not (stalwart_tls_key_stat.stat.exists | default(false))
+    )
+
+- name: Ensure service TLS dir exists when key copy enabled
+  ansible.builtin.file:
+    path: "{{ stalwart_tls_key_copy_dest_dir }}"
+    state: directory
+    owner: "{{ stalwart_service_user }}"
+    group: "{{ stalwart_service_group }}"
+    mode: "0750"
+  when:
+    - stalwart_tls_enable | bool
+    - not stalwart_acme_enable | bool
+    - stalwart_tls_key_copy_enable | bool
+  become: true
+
+- name: Copy private key to service path with restricted permissions
+  ansible.builtin.copy:
+    src: "{{ stalwart_tls_key_file }}"
+    dest: "{{ stalwart_tls_key_copy_dest_file }}"
+    owner: "{{ stalwart_service_user }}"
+    group: "{{ stalwart_service_group }}"
+    mode: "0640"
+    remote_src: true
+    backup: true
+  when:
+    - stalwart_tls_enable | bool
+    - not stalwart_acme_enable | bool
+    - stalwart_tls_key_copy_enable | bool
+  notify: restart stalwart
+  become: true
+
+- name: Select effective private key path
+  ansible.builtin.set_fact:
+    stalwart_effective_key_file: "{{ stalwart_tls_key_copy_dest_file if (stalwart_tls_key_copy_enable | bool) else stalwart_tls_key_file }}"
+  when: stalwart_tls_enable | bool
+
+- name: Ensure certificate block in config.toml
+  ansible.builtin.blockinfile:
+    path: "{{ stalwart_install_dir }}/etc/config.toml"
+    marker: "# {mark} ANSIBLE MANAGED TLS CERTIFICATE {{ stalwart_tls_cert_name }}"
+    block: |
+      [certificate."{{ stalwart_tls_cert_name }}"]
+      cert = "%{file:{{ stalwart_tls_cert_file }}%}"
+      private-key = "%{file:{{ stalwart_effective_key_file | default(stalwart_tls_key_file) }}%}"
+      default = true
+      {% if stalwart_tls_subjects | length > 0 %}
+      subjects = [{{ stalwart_tls_subjects | map('to_json') | join(', ') }}]
+      {% endif %}
+    create: yes
+    mode: "0644"
+    backup: yes
+  when: (stalwart_tls_enable | bool) and not (stalwart_acme_enable | bool)
+  notify: restart stalwart
+
+- name: Remove any existing unmanaged ACME letse ncrypt section
+  ansible.builtin.replace:
+    path: "{{ stalwart_install_dir }}/etc/config.toml"
+    regexp: '(?ms)^\[acme\."letsencrypt"\]\n.*?(?=^\[|\Z)'
+    replace: ''
+  when: stalwart_acme_enable | bool
+  become: true
+
+- name: Remove any existing flattened acme.letsencrypt.* key/value lines
+  ansible.builtin.replace:
+    path: "{{ stalwart_install_dir }}/etc/config.toml"
+    regexp: '(?m)^acme\.letsencrypt\..*$\n?'
+    replace: ''
+  when: stalwart_acme_enable | bool
+  become: true
+
+- name: Configure ACME provider in config.toml
+  ansible.builtin.blockinfile:
+    path: "{{ stalwart_install_dir }}/etc/config.toml"
+    marker: "# {mark} ANSIBLE MANAGED ACME {{ stalwart_acme_provider }}"
+    block: |
+      [acme."{{ stalwart_acme_provider }}"]
+      directory = "{{ stalwart_acme_directory }}"
+      challenge = "{{ stalwart_acme_challenge }}"
+      contact = [{{ stalwart_acme_contact | map('to_json') | join(', ') }}]
+      domains = [{{ stalwart_acme_domains | map('to_json') | join(', ') }}]
+      cache = "{{ stalwart_acme_cache_dir }}"
+      renew-before = "{{ stalwart_acme_renew_before }}"
+    create: yes
+    mode: "0644"
+    backup: yes
+  when: stalwart_acme_enable | bool
+  notify: restart stalwart
+
+- name: Reload certificates via systemd restart (fallback via handler)
+  ansible.builtin.meta: flush_handlers

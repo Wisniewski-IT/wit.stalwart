@@ -1,2 +1,7 @@
 ---
 # handlers file for wit.
+ - name: restart stalwart
+   ansible.builtin.systemd:
+     name: "{{ stalwart_service_name }}"
+     state: restarted
+   become: true

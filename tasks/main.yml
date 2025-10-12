@@ -6,3 +6,15 @@
     name: wit.dnstools
     tasks_from: checkhostip
   when: not (common_skip_dns_check | default(false) | bool)
+
+- name: Include DKIM tasks
+  ansible.builtin.include_tasks: dkim.yml
+
+- name: Include Stalwart installation tasks
+  ansible.builtin.include_tasks: install.yml
+
+- name: Include Stalwart TLS configuration tasks
+  ansible.builtin.include_tasks: tls.yml
+
+- name: Include Stalwart service management tasks
+  ansible.builtin.include_tasks: service.yml

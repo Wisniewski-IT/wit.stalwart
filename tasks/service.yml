@@ -1,0 +1,10 @@
+---
+# Manage Stalwart service
+
+- name: Enable and start Stalwart service
+  ansible.builtin.systemd:
+    name: "{{ stalwart_service_name }}"
+    state: started
+    enabled: true
+    daemon_reload: true
+  become: true

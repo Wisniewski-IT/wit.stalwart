@@ -1,2 +1,30 @@
 ---
 # defaults file for wit.
+stalwart_install_dir: "/opt/stalwart"
+stalwart_with_fdb: false
+stalwart_service_name: "stalwart"
+stalwart_service_user: "stalwart"
+stalwart_service_group: "stalwart"
+
+# TLS configuration
+stalwart_tls_enable: true
+stalwart_tls_cert_name: "default"
+stalwart_tls_cert_file: "/etc/letsencrypt/live/{{ inventory_hostname }}/fullchain.pem"
+stalwart_tls_key_file: "/etc/letsencrypt/live/{{ inventory_hostname }}/privkey.pem"
+stalwart_tls_subjects: []
+
+stalwart_tls_key_copy_enable: true
+stalwart_tls_key_copy_dest_dir: "{{ stalwart_install_dir }}/etc/tls"
+stalwart_tls_key_copy_dest_file: "{{ stalwart_tls_key_copy_dest_dir }}/{{ inventory_hostname }}.key"
+
+# ACME configuration
+stalwart_acme_enable: false
+stalwart_acme_provider: "letsencrypt"
+stalwart_acme_directory: "https://acme-v02.api.letsencrypt.org/directory"
+stalwart_acme_challenge: "tls-alpn-01"
+stalwart_acme_contact: ["postmaster@{{ inventory_hostname }}"]
+stalwart_acme_domains: ["{{ inventory_hostname }}"]
+stalwart_acme_cache_dir: "{{ stalwart_install_dir }}/etc/acme"
+stalwart_acme_renew_before: "30d"
+
+dkim_generate_enable: true
