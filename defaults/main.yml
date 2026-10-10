@@ -6,16 +6,33 @@ stalwart_service_name: "stalwart"
 stalwart_service_user: "stalwart"
 stalwart_service_group: "stalwart"
 
+# Binary update (minor/patch upgrades only)
+# Breaking upgrades (e.g. v0.15 -> v0.16) require the manual migration
+# procedure from the UPGRADING docs and are refused by the update task.
+stalwart_update_enable: false
+stalwart_update_version: ""
+stalwart_update_backup_data: false
+stalwart_update_arch: >-
+  {{ "x86_64" if ansible_facts["architecture"] == "x86_64" else "aarch64" }}
+stalwart_update_download_url: >-
+  {{ "https://github.com/stalwartlabs/mail-server/releases/download/v"
+     ~ stalwart_update_version
+     ~ "/stalwart-" ~ stalwart_update_arch
+     ~ "-unknown-linux-gnu.tar.gz" }}
+
 # TLS configuration
 stalwart_tls_enable: true
 stalwart_tls_cert_name: "default"
-stalwart_tls_cert_file: "/etc/letsencrypt/live/{{ inventory_hostname }}/fullchain.pem"
-stalwart_tls_key_file: "/etc/letsencrypt/live/{{ inventory_hostname }}/privkey.pem"
+stalwart_tls_cert_file:
+  "/etc/letsencrypt/live/{{ inventory_hostname }}/fullchain.pem"
+stalwart_tls_key_file:
+  "/etc/letsencrypt/live/{{ inventory_hostname }}/privkey.pem"
 stalwart_tls_subjects: []
 
 stalwart_tls_key_copy_enable: true
 stalwart_tls_key_copy_dest_dir: "{{ stalwart_install_dir }}/etc/tls"
-stalwart_tls_key_copy_dest_file: "{{ stalwart_tls_key_copy_dest_dir }}/{{ inventory_hostname }}.key"
+stalwart_tls_key_copy_dest_file:
+  "{{ stalwart_tls_key_copy_dest_dir }}/{{ inventory_hostname }}.key"
 
 # ACME configuration
 stalwart_acme_enable: false
@@ -28,3 +45,9 @@ stalwart_acme_cache_dir: "{{ stalwart_install_dir }}/etc/acme"
 stalwart_acme_renew_before: "30d"
 
 dkim_generate_enable: true
+
+# Piler archiving relay configuration
+stalwart_piler_relay_enable: false
+stalwart_piler_relay_host: "localhost"
+stalwart_piler_relay_port: 2525
+stalwart_piler_relay_domain: "archive.local"

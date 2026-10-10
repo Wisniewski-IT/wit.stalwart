@@ -84,6 +84,22 @@
   when: stalwart_acme_enable | bool
   become: true
 
+- name: Remove any duplicate managed ACME blocks first
+  ansible.builtin.replace:
+    path: "{{ stalwart_install_dir }}/etc/config.toml"
+    regexp: '(?ms)^\s*# BEGIN ANSIBLE MANAGED ACME .*\n.*?^\s*# END ANSIBLE MANAGED ACME .*\n?'
+    replace: ''
+  when: stalwart_acme_enable | bool
+  become: true
+
+- name: Remove orphaned managed ACME marker lines
+  ansible.builtin.replace:
+    path: "{{ stalwart_install_dir }}/etc/config.toml"
+    regexp: '(?m)^\s*# (BEGIN|END) ANSIBLE MANAGED ACME .*\s*$\n?'
+    replace: ''
+  when: stalwart_acme_enable | bool
+  become: true
+
 - name: Remove any existing flattened acme.letsencrypt.* key/value lines
   ansible.builtin.replace:
     path: "{{ stalwart_install_dir }}/etc/config.toml"
@@ -109,6 +125,21 @@
     backup: yes
   when: stalwart_acme_enable | bool
   notify: restart stalwart
+
+- name: Read stalwart config.toml (post ACME)
+  ansible.builtin.slurp:
+    path: "{{ stalwart_install_dir }}/etc/config.toml"
+  register: stalwart_config_toml_post_acme
+  when: stalwart_acme_enable | bool
+  become: true
+
+- name: Validate no duplicate ACME provider tables
+  ansible.builtin.fail:
+    msg: "stalwart config.toml invalid after ACME management (duplicate ACME table detected)"
+  when: >-
+    stalwart_acme_enable | bool and (
+      ((stalwart_config_toml_post_acme.content | b64decode) | regex_findall('(?m)^\\s*\\[acme\\.\\"{{ stalwart_acme_provider }}\\"\\]\\s*$') | length) > 1
+    )
 
 - name: Reload certificates via systemd restart (fallback via handler)
   ansible.builtin.meta: flush_handlers

@@ -1,9 +1,10 @@
 ---
-# Install Stalwart Mail Server per https://stalw.art/docs/install/platform/linux/
+# Install Stalwart Mail Server per
+# https://stalw.art/docs/install/platform/linux/
 
 - name: Ensure install dependencies are present
   ansible.builtin.package:
-    name: [ "curl", "ca-certificates" ]
+    name: ["curl", "ca-certificates"]
     state: present
   become: true
 
@@ -33,9 +34,12 @@
   ansible.builtin.shell: >-
     set -o pipefail &&
     if command -v script >/dev/null 2>&1; then
-      script -q -c "sh /usr/local/src/stalwart-install.sh {{ stalwart_install_dir }} {{ '--fdb' if (stalwart_with_fdb | bool) else '' }}" /dev/null
+      script -q -c "sh /usr/local/src/stalwart-install.sh
+      {{ stalwart_install_dir }}
+      {{ '--fdb' if (stalwart_with_fdb | bool) else '' }}" /dev/null
     else
-      sh /usr/local/src/stalwart-install.sh {{ stalwart_install_dir }} {{ '--fdb' if (stalwart_with_fdb | bool) else '' }}
+      sh /usr/local/src/stalwart-install.sh {{ stalwart_install_dir }}
+      {{ '--fdb' if (stalwart_with_fdb | bool) else '' }}
     fi 2>&1 | tee "{{ stalwart_install_dir }}/install.log"
   args:
     creates: "{{ stalwart_install_dir }}/etc/config.toml"
@@ -43,7 +47,7 @@
   register: stalwart_install_result
   become: true
   when: not (stalwart_installed.stat.exists | default(false))
- 
+
 - name: Ensure install log permissions
   ansible.builtin.file:
     path: "{{ stalwart_install_dir }}/install.log"
@@ -53,35 +57,51 @@
 
 - name: Extract admin password matches from installer output
   ansible.builtin.set_fact:
-    stalwart_admin_matches: '{{ stalwart_install_result.stdout | default("") | regex_findall("password ''([^'']+)''") }}'
+    stalwart_admin_matches: >-
+      {{ stalwart_install_result.stdout | default("")
+         | regex_findall("password '([^']+)'") }}
   when: stalwart_install_result is defined
 - name: Set admin password from installer output matches
   ansible.builtin.set_fact:
-    stalwart_admin_password: "{{ (stalwart_admin_matches | default([]) | first) | default('') }}"
+    stalwart_admin_password: >-
+      {{ (stalwart_admin_matches | default([]) | first) | default('') }}
   when: stalwart_install_result is defined
 
 - name: "Fallback: read password from install.log"
   ansible.builtin.slurp:
     path: "{{ stalwart_install_dir }}/install.log"
   register: stalwart_install_log
-  when: stalwart_install_result is defined and (stalwart_admin_password | default('') | length) == 0
+  when: >-
+    stalwart_install_result is defined
+    and (stalwart_admin_password | default('') | length) == 0
 
 - name: Extract admin password matches from log content
   ansible.builtin.set_fact:
-    stalwart_admin_matches_log: '{{ (stalwart_install_log.content | b64decode) | regex_findall("password ''([^'']+)''") }}'
+    stalwart_admin_matches_log: >-
+      {{ (stalwart_install_log.content | b64decode)
+         | regex_findall("password '([^']+)'") }}
   when: stalwart_install_log is defined
 
 - name: Set admin password from log matches
   ansible.builtin.set_fact:
-    stalwart_admin_password: "{{ (stalwart_admin_matches_log | default([]) | first) | default('') }}"
+    stalwart_admin_password: >-
+      {{ (stalwart_admin_matches_log | default([]) | first)
+         | default('') }}
   when: stalwart_install_log is defined
 
 - name: Show initial admin credentials
   ansible.builtin.debug:
     msg:
-      - "Login URL: http://{{ inventory_hostname | default('yourserver') }}:8080/login"
+      - >-
+        Login URL:
+        http://{{ inventory_hostname | default('yourserver') }}:8080/login
       - "Username: admin"
-      - "Password: {{ stalwart_admin_password if ((stalwart_admin_password | default('') | length) > 0) else 'NOT FOUND IN OUTPUT - check ' ~ stalwart_install_dir ~ '/install.log' }}"
+      - >-
+        Password:
+        {{ stalwart_admin_password
+           if ((stalwart_admin_password | default('') | length) > 0)
+           else 'NOT FOUND IN OUTPUT - check '
+             ~ stalwart_install_dir ~ '/install.log' }}
   when: stalwart_install_result is defined
 
 - name: Ensure Stalwart directories have correct permissions

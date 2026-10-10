@@ -1,0 +1,106 @@
+---
+# Configure Piler archiving relay
+
+- name: Remove any duplicate Piler relay blocks first
+  ansible.builtin.replace:
+    path: "{{ stalwart_install_dir }}/etc/config.toml"
+    regexp: '(?ms)^\s*# BEGIN ANSIBLE MANAGED PILER RELAY\n.*?^\s*# END ANSIBLE MANAGED PILER RELAY\n?'  # yamllint disable-line rule:line-length
+    replace: ''
+  become: true
+
+- name: Normalize malformed session relay rule header lines
+  ansible.builtin.replace:
+    path: "{{ stalwart_install_dir }}/etc/config.toml"
+    regexp: '(?m)^\s*\[\[session\.rcpt\.relay\.rule\]\],\s*$'
+    replace: '[[session.rcpt.relay.rule]]'
+  become: true
+
+- name: Remove orphaned Piler relay marker lines
+  ansible.builtin.replace:
+    path: "{{ stalwart_install_dir }}/etc/config.toml"
+    regexp: '(?m)^\s*# (BEGIN|END) ANSIBLE MANAGED PILER RELAY\s*$\n?'
+    replace: ''
+  become: true
+
+- name: Remove any existing rcpt relay rule for Piler relay domain
+  ansible.builtin.replace:
+    path: "{{ stalwart_install_dir }}/etc/config.toml"
+    regexp: "(?ms)^\\s*\\[\\[session\\.rcpt\\.relay\\.rule\\]\\]\\n\\s*if\\s*=\\s*\"rcpt_domain\\s*=\\s*'{{ stalwart_piler_relay_domain }}'\"\\n\\s*then\\s*=\\s*\"relay\"\\n?"  # yamllint disable-line rule:line-length
+    replace: ''
+  become: true
+
+- name: Remove any existing flattened rcpt relay rules for Piler relay domain
+  ansible.builtin.replace:
+    path: "{{ stalwart_install_dir }}/etc/config.toml"
+    regexp: "(?ms)^session\\.rcpt\\.relay\\.rule\\.(\\d{4})\\.if\\s*=\\s*\"rcpt_domain\\s*=\\s*'{{ stalwart_piler_relay_domain }}'\"\\s*\\n(?:^session\\.rcpt\\.relay\\.rule\\.\\1\\..*\\n)*"  # yamllint disable-line rule:line-length
+    replace: ''
+  become: true
+
+- name: Remove any existing remote piler-archive table blocks
+  ansible.builtin.replace:
+    path: "{{ stalwart_install_dir }}/etc/config.toml"
+    regexp: "(?ms)^\\s*\\[remote\\.(\"piler-archive\"|'piler-archive'|piler-archive)\\]\\n.*?(?=^\\s*\\[|\\Z)"  # yamllint disable-line rule:line-length
+    replace: ''
+  become: true
+
+- name: Remove any existing remote.piler-archive.* dotted key settings
+  ansible.builtin.replace:
+    path: "{{ stalwart_install_dir }}/etc/config.toml"
+    regexp: "(?m)^remote\\.(\"piler-archive\"|'piler-archive'|piler-archive)\\.(address|port|protocol)\\s*=\\s*.*\\n"  # yamllint disable-line rule:line-length
+    replace: ''
+  become: true
+
+- name: Configure Piler relay in config.toml
+  ansible.builtin.blockinfile:
+    path: "{{ stalwart_install_dir }}/etc/config.toml"
+    marker: "# {mark} ANSIBLE MANAGED PILER RELAY"
+    block: |
+      [remote."piler-archive"]
+      address = "{{ stalwart_piler_relay_host }}"
+      port = {{ stalwart_piler_relay_port }}
+      protocol = "smtp"
+
+      [[session.rcpt.relay.rule]]
+      if = "rcpt_domain = '{{ stalwart_piler_relay_domain }}'"
+      then = "relay"
+    create: true
+    mode: "0644"
+    backup: true
+    state: "{{ 'present' if stalwart_piler_relay_enable | bool else 'absent' }}"
+  notify: restart stalwart
+  become: true
+
+- name: Read stalwart config.toml (post Piler relay)
+  ansible.builtin.slurp:
+    path: "{{ stalwart_install_dir }}/etc/config.toml"
+  register: stalwart_config_toml_post_piler
+  when: stalwart_piler_relay_enable | bool
+  become: true
+
+- name: >-
+    Validate no duplicate Piler relay tables or flattened relay keys
+  ansible.builtin.fail:
+    msg: >-
+      stalwart config.toml invalid after Piler relay management
+      (duplicate relay tables/keys detected)
+  when: >-
+    stalwart_piler_relay_enable | bool and (
+      (
+        ((stalwart_config_toml_post_piler.content | b64decode)
+          | regex_findall(
+            '(?m)^\\s*\\[remote\\.\\"piler-archive\\"\\]\\s*$') | length) > 1
+      ) or (
+        ((stalwart_config_toml_post_piler.content | b64decode)
+          | regex_findall(
+            '(?m)^(session\\.rcpt\\.relay\\.rule\\.\\d{4}\\.if)\\s*=')
+          | unique | length)
+        !=
+        ((stalwart_config_toml_post_piler.content | b64decode)
+          | regex_findall(
+            '(?m)^(session\\.rcpt\\.relay\\.rule\\.\\d{4}\\.if)\\s*=')
+          | length)
+      )
+    )
+
+
+# https://www.nite07.com/en/posts/stalwart-save-sent/

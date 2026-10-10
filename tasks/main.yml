@@ -13,8 +13,15 @@
 - name: Include Stalwart installation tasks
   ansible.builtin.include_tasks: install.yml
 
+- name: Include Stalwart update tasks
+  ansible.builtin.include_tasks: update.yml
+  when: stalwart_update_enable | bool
+
 - name: Include Stalwart TLS configuration tasks
   ansible.builtin.include_tasks: tls.yml
+
+- name: Include Stalwart Piler relay configuration tasks
+  ansible.builtin.include_tasks: piler.yml
 
 - name: Include Stalwart service management tasks
   ansible.builtin.include_tasks: service.yml

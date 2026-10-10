@@ -1,0 +1,101 @@
+---
+# Binary update for Stalwart (patch/minor releases).
+# Breaking upgrades (e.g. v0.15.x -> v0.16.x) require the manual migration
+# procedure from the upstream UPGRADING docs and are refused here.
+
+- name: Refuse breaking upgrade targets
+  ansible.builtin.fail:
+    msg: >-
+      Target {{ stalwart_update_version }} requires a manual migration
+      (see UPGRADING/v0_16.md). This task only handles binary swaps
+      within non-breaking releases.
+  when: stalwart_update_version is version('0.16', '>=')
+
+- name: Read installed Stalwart version
+  ansible.builtin.command:
+    "{{ stalwart_install_dir }}/bin/stalwart --version"
+  register: stalwart_version_result
+  changed_when: false
+
+- name: Verify installed version could be determined
+  ansible.builtin.assert:
+    that:
+      - stalwart_version_result.rc == 0
+      - stalwart_version_result.stdout | length > 0
+    fail_msg: Could not determine the installed Stalwart version.
+
+- name: Skip update when already on target version
+  ansible.builtin.debug:
+    msg: "Stalwart already at {{ stalwart_update_version }}, skipping update."
+  when: >-
+    stalwart_version_result.stdout is version(
+      stalwart_update_version, '==')
+
+- name: Update Stalwart binary
+  when: >-
+    stalwart_version_result.stdout is version(
+      stalwart_update_version, '!=')
+  block:
+    - name: Back up current binary
+      ansible.builtin.copy:
+        src: "{{ stalwart_install_dir }}/bin/stalwart"
+        dest: >-
+          {{ stalwart_install_dir ~ "/bin/stalwart.v"
+             ~ stalwart_version_result.stdout ~ ".bak" }}
+        remote_src: true
+        owner: "{{ stalwart_service_user }}"
+        group: "{{ stalwart_service_group }}"
+        mode: "0755"
+
+    - name: Back up data directory  # noqa risky-file-permissions
+      community.general.archive:
+        path: "{{ stalwart_install_dir }}/data"
+        dest: "/opt/stalwart-backup-{{ stalwart_version_result.stdout }}.tar.gz"
+      when: stalwart_update_backup_data | bool
+
+    - name: Download Stalwart {{ stalwart_update_version }}
+      ansible.builtin.get_url:
+        url: "{{ stalwart_update_download_url }}"
+        dest: /tmp/stalwart-{{ stalwart_update_version }}.tar.gz
+        mode: "0644"
+
+    - name: Stop Stalwart service
+      ansible.builtin.service:
+        name: "{{ stalwart_service_name }}"
+        state: stopped
+
+    - name: Install new binary
+      ansible.builtin.unarchive:
+        src: /tmp/stalwart-{{ stalwart_update_version }}.tar.gz
+        dest: "{{ stalwart_install_dir }}/bin"
+        remote_src: true
+        owner: "{{ stalwart_service_user }}"
+        group: "{{ stalwart_service_group }}"
+        mode: "0755"
+
+    - name: Start Stalwart service
+      ansible.builtin.service:
+        name: "{{ stalwart_service_name }}"
+        state: started
+        enabled: true
+
+    - name: Verify new version
+      ansible.builtin.command:
+        "{{ stalwart_install_dir }}/bin/stalwart --version"
+      register: stalwart_new_version
+      changed_when: false
+
+    - name: Confirm update succeeded
+      ansible.builtin.assert:
+        that:
+          - >-
+            stalwart_new_version.stdout is version(
+              stalwart_update_version, '==')
+        fail_msg: >-
+          Expected {{ stalwart_update_version }} but found
+          {{ stalwart_new_version.stdout }}.
+
+    - name: Remove downloaded archive
+      ansible.builtin.file:
+        path: /tmp/stalwart-{{ stalwart_update_version }}.tar.gz
+        state: absent

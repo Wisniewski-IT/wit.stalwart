@@ -48,7 +48,9 @@
   ansible.builtin.shell: |
     set -euo pipefail
     openssl rsa -in {{ dkim_private_key_path }} -pubout 2>/dev/null \
-      | awk 'BEGIN{p=0} /-----BEGIN PUBLIC KEY-----/{p=1;next} /-----END PUBLIC KEY-----/{p=0} p {printf $0} END{printf "\\n"}'
+      | grep -v -- '-----' \
+      | tr -d '\n'
+    echo
   register: dkim_public_key_cmd
   changed_when: false
   when:
@@ -67,7 +69,9 @@
 
 - name: Build domain-specific variable names
   ansible.builtin.set_fact:
-    dkim_domain_items: "{{ (dkim_domains | default([])) | map('regex_replace','\\.','_') | list }}"
+    dkim_domain_items: >-
+      {{ (dkim_domains | default([]))
+         | map('regex_replace', '\.', '_') | list }}
   when: dkim_generate_enable | bool
 
 - name: Ensure host vault file exists
@@ -85,10 +89,12 @@
     path: "{{ inventory_dir }}/host_vars/{{ inventory_hostname }}/vault.yml"
     marker: "# {mark} DKIM {{ item }}"
     block: |
-      dkim_private_key_{{ item | regex_replace('\\.','_') }}: |-
-        {{ (dkim_private_key_slurp.content | b64decode).split('\n') | join('\n        ') }}
-      dkim_public_key_{{ item | regex_replace('\\.','_') }}: "{{ dkim_public_key_clean }}"
-    create: yes
+      dkim_private_key_{{ item | regex_replace('\\.', '_') }}: |-
+        {{ (dkim_private_key_slurp.content | b64decode) | indent(8) }}
+      dkim_public_key_{{ item | regex_replace('\\.', '_') }}:
+        "{{ dkim_public_key_clean }}"
+    create: true
+    mode: "0600"
   loop: "{{ dkim_domains | default([]) }}"
   when:
     - dkim_generate_enable | bool
@@ -97,7 +103,9 @@
 
 - name: Stop after generating DKIM keys and updating vault
   ansible.builtin.fail:
-    msg: "Generated DKIM keys for {{ inventory_hostname }} and appended to host vault. Please encrypt the vault file with ansible-vault and re-run."
+    msg: >-
+      Generated DKIM keys for {{ inventory_hostname }} and appended to host
+      vault. Please encrypt the vault file with ansible-vault and re-run.
   when:
     - dkim_generate_enable | bool
     - not (dkim_priv_stat.stat.exists | default(false))
