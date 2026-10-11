@@ -28,6 +28,9 @@ stalwart_admin_password: ""
 stalwart_recovery_admin_password: ""
 stalwart_migrate_api_url: "http://127.0.0.1:8080"
 stalwart_migrate_dir: "{{ stalwart_install_dir }}/migration"
+# Enable only for the maintenance window: stops the service, swaps the
+# binary, runs recovery mode and replays export.json. Causes downtime.
+stalwart_migrate_switchover_enable: false
 stalwart_migrate_script_url: >-
   {{ "https://raw.githubusercontent.com/stalwartlabs/stalwart/refs/tags/v"
      ~ stalwart_update_version

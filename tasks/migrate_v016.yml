@@ -2,125 +2,405 @@
 # v0.15 -> v0.16 migration per UPGRADING/v0_16.md.
 # Prepare phase: dumps the running v0.15 server's settings and principals
 # via its management API and converts them into config.json + export.json.
-# This is read-only on the server and causes no downtime. The switchover
-# (binary swap, recovery mode, stalwart-cli apply) is a separate step.
+# This is read-only on the server and causes no downtime.
+# The switchover phase (stalwart_migrate_switchover_enable: true) stops
+# the service, swaps the binary, starts recovery mode and replays
+# export.json via stalwart-cli. It causes mail downtime and is meant for
+# a maintenance window only.
 
-- name: Require installed v0.15.x for the v0.16 migration
-  ansible.builtin.assert:
-    that:
-      - stalwart_version_result.stdout is version('0.15', '>=')
-      - stalwart_version_result.stdout is version('0.16', '<')
-    fail_msg: >-
-      The v0.16 migration tooling requires an installed v0.15.x, found
-      "{{ stalwart_version_result.stdout }}".
-
-- name: Require migration credentials
-  ansible.builtin.assert:
-    that:
-      - stalwart_admin_password | length > 0
-      - stalwart_recovery_admin_password | length > 0
-    fail_msg: >-
-      Set stalwart_admin_password (current webadmin password) and
-      stalwart_recovery_admin_password (new temporary credential) via
-      vault-backed host variables before running the migration.
-
-- name: Check management API authentication
-  ansible.builtin.uri:
-    url: "{{ stalwart_migrate_api_url }}/api/principal?limit=1"
-    method: GET
-    url_username: "{{ stalwart_admin_user }}"
-    url_password: "{{ stalwart_admin_password }}"
-    force_basic_auth: true
-    status_code: [200, 401]
-  register: stalwart_api_auth_check
-  no_log: true
-
-- name: Fail if admin credentials are rejected
-  ansible.builtin.assert:
-    that:
-      - stalwart_api_auth_check.status == 200
-    fail_msg: >-
-      Stalwart API rejected the admin credentials
-      (HTTP {{ stalwart_api_auth_check.status | default('?') }}).
-      Update stalwart_admin_password.
-
-- name: Ensure migration dependencies are present
-  ansible.builtin.package:
-    name: ["python3-venv", "xz-utils"]
-    state: present
-  become: true
-
-- name: Create migration directory
-  ansible.builtin.file:
-    path: "{{ stalwart_migrate_dir }}"
-    state: directory
-    owner: root
-    group: root
-    mode: "0700"
-  become: true
-
-- name: Create migration Python virtualenv
-  ansible.builtin.pip:
-    name: ["requests", "urllib3"]
-    virtualenv: "{{ stalwart_migrate_dir }}/.venv"
-    virtualenv_command: "python3 -m venv"
-  become: true
-
-- name: Download migration script for v{{ stalwart_update_version }}
-  ansible.builtin.get_url:
-    url: "{{ stalwart_migrate_script_url }}"
-    dest: "{{ stalwart_migrate_dir }}/migrate_v016.py"
-    mode: "0700"
-  become: true
-
-- name: Dump live v0.15 settings and principals
-  ansible.builtin.command: >-
-    {{ stalwart_migrate_dir }}/.venv/bin/python
-    {{ stalwart_migrate_dir }}/migrate_v016.py
-    dump
-    --url {{ stalwart_migrate_api_url }}
-    --username {{ stalwart_admin_user }}
-    --password {{ stalwart_admin_password }}
-    --settings {{ stalwart_migrate_dir }}/settings.json
-    --principals {{ stalwart_migrate_dir }}/principals.json
-  no_log: true
-  changed_when: true
-
-- name: Convert dump to v0.16 format
-  ansible.builtin.command: >-
-    {{ stalwart_migrate_dir }}/.venv/bin/python
-    {{ stalwart_migrate_dir }}/migrate_v016.py
-    convert
-    --settings {{ stalwart_migrate_dir }}/settings.json
-    --principals {{ stalwart_migrate_dir }}/principals.json
-    --config {{ stalwart_migrate_dir }}/config.json
-    --output {{ stalwart_migrate_dir }}/export.json
-    --unmigrated-output {{ stalwart_migrate_dir }}/unmigrated.txt
-  register: stalwart_migrate_convert
-  changed_when: true
-
-- name: Show conversion output
-  ansible.builtin.debug:
-    var: stalwart_migrate_convert.stdout_lines
-
-- name: Secure migration artifacts
-  ansible.builtin.file:
-    path: "{{ stalwart_migrate_dir }}/{{ item }}"
-    owner: root
-    group: root
-    mode: "0600"
-  loop:
-    - settings.json
-    - principals.json
-    - config.json
-    - export.json
-    - unmigrated.txt
-  become: true
-
-- name: Migration artifacts ready for review
+- name: Note when migration is already done
   ansible.builtin.debug:
     msg: >-
-      Migration dump complete. Review the files in
-      {{ stalwart_migrate_dir }} (config.json, export.json and
-      unmigrated.txt for settings that must be recreated) before the
-      switchover window.
+      Stalwart {{ stalwart_version_result.stdout }} is on v0.16+,
+      skipping migration tasks.
+  when: stalwart_version_result.stdout is version('0.16', '>=')
+
+- name: Migrate v0.15 to v0.16
+  when: stalwart_version_result.stdout is version('0.16', '<')
+  block:
+    - name: Require installed v0.15.x for the v0.16 migration
+      ansible.builtin.assert:
+        that:
+          - stalwart_version_result.stdout is version('0.15', '>=')
+        fail_msg: >-
+          The v0.16 migration tooling requires an installed v0.15.x,
+          found "{{ stalwart_version_result.stdout }}".
+
+    - name: Require migration credentials
+      ansible.builtin.assert:
+        that:
+          - stalwart_admin_password | length > 0
+          - stalwart_recovery_admin_password | length > 0
+        fail_msg: >-
+          Set stalwart_admin_password (current webadmin password) and
+          stalwart_recovery_admin_password (new temporary credential)
+          via vault-backed host variables before running the migration.
+
+    - name: Check management API authentication
+      ansible.builtin.uri:
+        url: "{{ stalwart_migrate_api_url }}/api/principal?limit=1"
+        method: GET
+        url_username: "{{ stalwart_admin_user }}"
+        url_password: "{{ stalwart_admin_password }}"
+        force_basic_auth: true
+        status_code: [200, 401]
+      register: stalwart_api_auth_check
+      failed_when: false
+      no_log: true
+
+    - name: Fail if admin credentials are rejected
+      ansible.builtin.assert:
+        that:
+          - stalwart_api_auth_check.status == 200
+        fail_msg: >-
+          Stalwart API rejected the admin credentials
+          (HTTP {{ stalwart_api_auth_check.status | default('?') }}).
+          Update stalwart_admin_password.
+      when: not stalwart_migrate_switchover_enable | bool
+
+    - name: Check existing migration artifacts
+      ansible.builtin.stat:
+        path: "{{ stalwart_migrate_dir }}/{{ item }}"
+      loop:
+        - config.json
+        - export.json
+      register: stalwart_migrate_artifacts
+      when: stalwart_migrate_switchover_enable | bool
+
+    - name: Require API access or existing artifacts for switchover
+      ansible.builtin.assert:
+        that:
+          - >-
+            stalwart_api_auth_check.status == 200 or
+            stalwart_migrate_artifacts.results
+            | selectattr('stat.exists') | list | length == 2
+        fail_msg: >-
+          Cannot reach the management API
+          (status {{ stalwart_api_auth_check.status | default('?') }})
+          and migration artifacts are missing in
+          {{ stalwart_migrate_dir }}. Run the prepare phase first or
+          check stalwart_admin_password.
+      when: stalwart_migrate_switchover_enable | bool
+
+    - name: Ensure migration dependencies are present
+      ansible.builtin.package:
+        name: ["python3-venv", "xz-utils"]
+        state: present
+      become: true
+
+    - name: Dump and convert live v0.15 configuration
+      when: stalwart_api_auth_check.status == 200
+      block:
+        - name: Create migration directory
+          ansible.builtin.file:
+            path: "{{ stalwart_migrate_dir }}"
+            state: directory
+            owner: root
+            group: root
+            mode: "0700"
+          become: true
+
+        - name: Create migration Python virtualenv
+          ansible.builtin.pip:
+            name: ["requests", "urllib3"]
+            virtualenv: "{{ stalwart_migrate_dir }}/.venv"
+            virtualenv_command: "python3 -m venv"
+          become: true
+
+        - name: >-
+            Download migration script for v{{ stalwart_update_version }}
+          ansible.builtin.get_url:
+            url: "{{ stalwart_migrate_script_url }}"
+            dest: "{{ stalwart_migrate_dir }}/migrate_v016.py"
+            mode: "0700"
+          become: true
+
+        - name: Dump live v0.15 settings and principals
+          ansible.builtin.command: >-
+            {{ stalwart_migrate_dir }}/.venv/bin/python
+            {{ stalwart_migrate_dir }}/migrate_v016.py
+            dump
+            --url {{ stalwart_migrate_api_url }}
+            --username {{ stalwart_admin_user }}
+            --password {{ stalwart_admin_password }}
+            --settings {{ stalwart_migrate_dir }}/settings.json
+            --principals {{ stalwart_migrate_dir }}/principals.json
+          no_log: true
+          changed_when: true
+
+        - name: Convert dump to v0.16 format
+          ansible.builtin.command: >-
+            {{ stalwart_migrate_dir }}/.venv/bin/python
+            {{ stalwart_migrate_dir }}/migrate_v016.py
+            convert
+            --settings {{ stalwart_migrate_dir }}/settings.json
+            --principals {{ stalwart_migrate_dir }}/principals.json
+            --config {{ stalwart_migrate_dir }}/config.json
+            --output {{ stalwart_migrate_dir }}/export.json
+            --unmigrated-output {{ stalwart_migrate_dir }}/unmigrated.txt
+          register: stalwart_migrate_convert
+          changed_when: true
+
+        - name: Show conversion output
+          ansible.builtin.debug:
+            var: stalwart_migrate_convert.stdout_lines
+
+        - name: Secure migration artifacts
+          ansible.builtin.file:
+            path: "{{ stalwart_migrate_dir }}/{{ item }}"
+            owner: root
+            group: root
+            mode: "0600"
+          loop:
+            - settings.json
+            - principals.json
+            - config.json
+            - export.json
+            - unmigrated.txt
+          become: true
+
+        - name: Migration artifacts ready for review
+          ansible.builtin.debug:
+            msg: >-
+              Migration dump complete. Review the files in
+              {{ stalwart_migrate_dir }} (config.json, export.json and
+              unmigrated.txt for settings that must be recreated)
+              before the switchover window.
+          when: not stalwart_migrate_switchover_enable | bool
+
+    - name: Switchover to v0.16 (downtime)
+      when: stalwart_migrate_switchover_enable | bool
+      block:
+        - name: Stop Stalwart service for migration
+          ansible.builtin.systemd:
+            name: "{{ stalwart_service_name }}"
+            state: stopped
+          become: true
+
+        - name: Wait for Stalwart process to exit
+          ansible.builtin.command: pgrep -x stalwart
+          register: stalwart_proc
+          until: stalwart_proc.rc != 0
+          retries: 30
+          delay: 2
+          changed_when: false
+
+        - name: Back up v0.15 data directory
+          ansible.builtin.command:
+            cmd: >-
+              cp -a {{ stalwart_install_dir }}/data
+              {{ stalwart_install_dir }}/data.v015-backup
+            creates: "{{ stalwart_install_dir }}/data.v015-backup"
+          become: true
+
+        - name: Back up v0.15 binary
+          ansible.builtin.copy:
+            src: "{{ stalwart_install_dir }}/bin/stalwart"
+            dest: >-
+              {{ stalwart_install_dir ~ "/bin/stalwart.v"
+                 ~ stalwart_version_result.stdout ~ ".bak" }}
+            remote_src: true
+            force: false
+            mode: "0755"
+          become: true
+
+        - name: Download Stalwart {{ stalwart_update_version }}
+          ansible.builtin.get_url:
+            url: "{{ stalwart_update_download_url }}"
+            dest: /tmp/stalwart-{{ stalwart_update_version }}.tar.gz
+            mode: "0644"
+
+        - name: Install Stalwart {{ stalwart_update_version }}
+          ansible.builtin.unarchive:
+            src: /tmp/stalwart-{{ stalwart_update_version }}.tar.gz
+            dest: "{{ stalwart_install_dir }}/bin"
+            remote_src: true
+            owner: "{{ stalwart_service_user }}"
+            group: "{{ stalwart_service_group }}"
+            mode: "0755"
+          become: true
+
+        - name: Verify installed binary version
+          ansible.builtin.command:
+            "{{ stalwart_install_dir }}/bin/stalwart --version"
+          register: stalwart_new_version
+          changed_when: false
+
+        - name: Confirm binary swap succeeded
+          ansible.builtin.assert:
+            that:
+              - >-
+                stalwart_new_version.stdout is version(
+                  stalwart_update_version, '==')
+            fail_msg: >-
+              Expected {{ stalwart_update_version }} but found
+              {{ stalwart_new_version.stdout }}.
+
+        - name: Install v0.16 config.json
+          ansible.builtin.copy:
+            src: "{{ stalwart_migrate_dir }}/config.json"
+            dest: "{{ stalwart_install_dir }}/etc/config.json"
+            remote_src: true
+            owner: "{{ stalwart_service_user }}"
+            group: "{{ stalwart_service_group }}"
+            mode: "0640"
+          become: true
+
+        - name: Write recovery admin environment file
+          ansible.builtin.copy:
+            dest: "{{ stalwart_install_dir }}/etc/stalwart.env"
+            content: >-
+              STALWART_RECOVERY_ADMIN={{ stalwart_admin_user }}:{{
+                stalwart_recovery_admin_password }}
+            owner: root
+            group: "{{ stalwart_service_group }}"
+            mode: "0640"
+          become: true
+
+        - name: Point systemd unit at config.json
+          ansible.builtin.replace:
+            path: >-
+              /etc/systemd/system/{{ stalwart_service_name }}.service
+            regexp: config\.toml
+            replace: config.json
+          become: true
+
+        - name: Add environment file to systemd unit
+          ansible.builtin.lineinfile:
+            path: >-
+              /etc/systemd/system/{{ stalwart_service_name }}.service
+            insertafter: "^ExecStart="
+            line: >-
+              EnvironmentFile={{ stalwart_install_dir }}/etc/stalwart.env
+          become: true
+
+        - name: Reload systemd unit changes
+          ansible.builtin.systemd:
+            daemon_reload: true
+          become: true
+
+        - name: Stop stale recovery unit if present
+          ansible.builtin.systemd:
+            name: stalwart-recovery.service
+            state: stopped
+          failed_when: false
+          become: true
+
+        - name: Start v0.16 in recovery mode
+          ansible.builtin.command: >-
+            systemd-run --unit=stalwart-recovery
+            --property=Type=simple
+            --property=User={{ stalwart_service_user }}
+            --property=Group={{ stalwart_service_group }}
+            --property=LimitNOFILE=65536
+            --property=KillMode=process
+            --property=KillSignal=SIGINT
+            --property=Environment=STALWART_RECOVERY_MODE=1
+            --property=EnvironmentFile={{ stalwart_install_dir
+              }}/etc/stalwart.env
+            {{ stalwart_install_dir }}/bin/stalwart
+            --config={{ stalwart_install_dir }}/etc/config.json
+          changed_when: true
+          become: true
+
+        - name: Wait for recovery management endpoint
+          ansible.builtin.wait_for:
+            host: 127.0.0.1
+            port: 8080
+            delay: 5
+            timeout: 600
+
+        - name: Confirm recovery unit is still running
+          # noqa: command-instead-of-module - is-active has no module equivalent
+          ansible.builtin.command:
+            systemctl is-active stalwart-recovery.service
+          changed_when: false
+
+        - name: Download stalwart-cli v{{ stalwart_cli_version }}
+          ansible.builtin.get_url:
+            url: "{{ stalwart_cli_download_url }}"
+            dest: /tmp/stalwart-cli-{{ stalwart_cli_version }}.tar.xz
+            mode: "0644"
+
+        - name: Extract stalwart-cli archive
+          ansible.builtin.unarchive:
+            src: /tmp/stalwart-cli-{{ stalwart_cli_version }}.tar.xz
+            dest: "{{ stalwart_migrate_dir }}/cli"
+            remote_src: true
+            extra_opts: ["--strip-components=1"]
+            creates: "{{ stalwart_migrate_dir }}/cli/stalwart-cli"
+          become: true
+
+        - name: Install stalwart-cli binary
+          ansible.builtin.copy:
+            src: "{{ stalwart_migrate_dir }}/cli/stalwart-cli"
+            dest: "{{ stalwart_install_dir }}/bin/stalwart-cli"
+            remote_src: true
+            owner: "{{ stalwart_service_user }}"
+            group: "{{ stalwart_service_group }}"
+            mode: "0755"
+          become: true
+
+        - name: Apply migrated configuration to v0.16
+          ansible.builtin.command: >-
+            {{ stalwart_install_dir }}/bin/stalwart-cli
+            apply --file {{ stalwart_migrate_dir }}/export.json
+          environment:
+            STALWART_URL: "{{ stalwart_migrate_api_url }}"
+            STALWART_USER: "{{ stalwart_admin_user }}"
+            STALWART_PASSWORD: "{{ stalwart_recovery_admin_password }}"
+          register: stalwart_cli_apply
+          changed_when: stalwart_cli_apply.rc == 0
+
+        - name: Show apply result
+          ansible.builtin.debug:
+            var: stalwart_cli_apply.stdout_lines
+
+        - name: Stop recovery unit
+          ansible.builtin.systemd:
+            name: stalwart-recovery.service
+            state: stopped
+          become: true
+
+        - name: Start Stalwart on v0.16
+          ansible.builtin.systemd:
+            name: "{{ stalwart_service_name }}"
+            state: started
+            enabled: true
+          become: true
+
+        - name: Show listening sockets after migration
+          ansible.builtin.command: ss -tlnp
+          register: stalwart_listeners
+          changed_when: false
+
+        - name: Report bound ports
+          ansible.builtin.debug:
+            var: stalwart_listeners.stdout_lines
+
+        - name: Verify migrated version
+          ansible.builtin.command:
+            "{{ stalwart_install_dir }}/bin/stalwart --version"
+          register: stalwart_final_version
+          changed_when: false
+
+        - name: Confirm migration completed
+          ansible.builtin.assert:
+            that:
+              - >-
+                stalwart_final_version.stdout is version(
+                  stalwart_update_version, '==')
+            fail_msg: >-
+              Expected {{ stalwart_update_version }} but found
+              {{ stalwart_final_version.stdout }}.
+
+        - name: Switchover complete
+          ansible.builtin.debug:
+            msg: >-
+              Stalwart is now on v{{ stalwart_update_version }}. Next
+              steps in the WebUI: create a permanent admin account,
+              recreate non-default listeners (587/143/POP3/ManageSieve
+              are not bound by default), recreate the ACME provider and
+              recalculate disk quotas. Remove STALWART_RECOVERY_ADMIN
+              from {{ stalwart_install_dir }}/etc/stalwart.env once a
+              permanent admin exists.
