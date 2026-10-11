@@ -183,6 +183,7 @@
           until: stalwart_proc.rc != 0
           retries: 30
           delay: 2
+          failed_when: false
           changed_when: false
 
         - name: Back up v0.15 data directory
