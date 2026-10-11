@@ -323,6 +323,15 @@
             dest: /tmp/stalwart-cli-{{ stalwart_cli_version }}.tar.xz
             mode: "0644"
 
+        - name: Create stalwart-cli extraction directory
+          ansible.builtin.file:
+            path: "{{ stalwart_migrate_dir }}/cli"
+            state: directory
+            owner: root
+            group: root
+            mode: "0700"
+          become: true
+
         - name: Extract stalwart-cli archive
           ansible.builtin.unarchive:
             src: /tmp/stalwart-cli-{{ stalwart_cli_version }}.tar.xz
