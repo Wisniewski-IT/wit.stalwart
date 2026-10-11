@@ -52,20 +52,27 @@
   ansible.builtin.file:
     path: "{{ stalwart_install_dir }}/install.log"
     mode: "0640"
-  when: stalwart_install_result is defined
+  when: >-
+    stalwart_install_result is defined
+    and stalwart_install_result is not skipped
   become: true
 
 - name: Extract admin password matches from installer output
   ansible.builtin.set_fact:
-    stalwart_admin_matches: >-
+    stalwart_install_admin_matches: >-
       {{ stalwart_install_result.stdout | default("")
          | regex_findall("password '([^']+)'") }}
-  when: stalwart_install_result is defined
+  when: >-
+    stalwart_install_result is defined
+    and stalwart_install_result is not skipped
 - name: Set admin password from installer output matches
   ansible.builtin.set_fact:
-    stalwart_admin_password: >-
-      {{ (stalwart_admin_matches | default([]) | first) | default('') }}
-  when: stalwart_install_result is defined
+    stalwart_install_admin_password: >-
+      {{ (stalwart_install_admin_matches | default([]) | first)
+         | default('') }}
+  when: >-
+    stalwart_install_result is defined
+    and stalwart_install_result is not skipped
 
 - name: "Fallback: read password from install.log"
   ansible.builtin.slurp:
@@ -73,21 +80,22 @@
   register: stalwart_install_log
   when: >-
     stalwart_install_result is defined
-    and (stalwart_admin_password | default('') | length) == 0
+    and stalwart_install_result is not skipped
+    and (stalwart_install_admin_password | default('') | length) == 0
 
 - name: Extract admin password matches from log content
   ansible.builtin.set_fact:
-    stalwart_admin_matches_log: >-
-      {{ (stalwart_install_log.content | b64decode)
+    stalwart_install_admin_matches_log: >-
+      {{ (stalwart_install_log.content | default("") | b64decode)
          | regex_findall("password '([^']+)'") }}
-  when: stalwart_install_log is defined
+  when: stalwart_install_log is defined and stalwart_install_log is not skipped
 
 - name: Set admin password from log matches
   ansible.builtin.set_fact:
-    stalwart_admin_password: >-
-      {{ (stalwart_admin_matches_log | default([]) | first)
+    stalwart_install_admin_password: >-
+      {{ (stalwart_install_admin_matches_log | default([]) | first)
          | default('') }}
-  when: stalwart_install_log is defined
+  when: stalwart_install_log is defined and stalwart_install_log is not skipped
 
 - name: Show initial admin credentials
   ansible.builtin.debug:
@@ -98,11 +106,13 @@
       - "Username: admin"
       - >-
         Password:
-        {{ stalwart_admin_password
-           if ((stalwart_admin_password | default('') | length) > 0)
+        {{ stalwart_install_admin_password
+           if ((stalwart_install_admin_password | default('') | length) > 0)
            else 'NOT FOUND IN OUTPUT - check '
              ~ stalwart_install_dir ~ '/install.log' }}
-  when: stalwart_install_result is defined
+  when: >-
+    stalwart_install_result is defined
+    and stalwart_install_result is not skipped
 
 - name: Ensure Stalwart directories have correct permissions
   ansible.builtin.file:

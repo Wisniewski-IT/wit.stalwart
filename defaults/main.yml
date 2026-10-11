@@ -20,6 +20,25 @@ stalwart_update_download_url: >-
      ~ "/stalwart-" ~ stalwart_update_arch
      ~ "-unknown-linux-gnu.tar.gz" }}
 
+# v0.15 -> v0.16 migration (UPGRADING/v0_16.md)
+# stalwart_admin_password: current webadmin password (vault-backed on the host)
+# stalwart_recovery_admin_password: temporary credential for recovery mode
+stalwart_admin_user: "admin"
+stalwart_admin_password: ""
+stalwart_recovery_admin_password: ""
+stalwart_migrate_api_url: "http://127.0.0.1:8080"
+stalwart_migrate_dir: "{{ stalwart_install_dir }}/migration"
+stalwart_migrate_script_url: >-
+  {{ "https://raw.githubusercontent.com/stalwartlabs/stalwart/refs/tags/v"
+     ~ stalwart_update_version
+     ~ "/resources/scripts/migrate_v016.py" }}
+stalwart_cli_version: "1.0.13"
+stalwart_cli_download_url: >-
+  {{ "https://github.com/stalwartlabs/cli/releases/download/v"
+     ~ stalwart_cli_version
+     ~ "/stalwart-cli-" ~ stalwart_update_arch
+     ~ "-unknown-linux-gnu.tar.xz" }}
+
 # TLS configuration
 stalwart_tls_enable: true
 stalwart_tls_cert_name: "default"

@@ -1,0 +1,126 @@
+---
+# v0.15 -> v0.16 migration per UPGRADING/v0_16.md.
+# Prepare phase: dumps the running v0.15 server's settings and principals
+# via its management API and converts them into config.json + export.json.
+# This is read-only on the server and causes no downtime. The switchover
+# (binary swap, recovery mode, stalwart-cli apply) is a separate step.
+
+- name: Require installed v0.15.x for the v0.16 migration
+  ansible.builtin.assert:
+    that:
+      - stalwart_version_result.stdout is version('0.15', '>=')
+      - stalwart_version_result.stdout is version('0.16', '<')
+    fail_msg: >-
+      The v0.16 migration tooling requires an installed v0.15.x, found
+      "{{ stalwart_version_result.stdout }}".
+
+- name: Require migration credentials
+  ansible.builtin.assert:
+    that:
+      - stalwart_admin_password | length > 0
+      - stalwart_recovery_admin_password | length > 0
+    fail_msg: >-
+      Set stalwart_admin_password (current webadmin password) and
+      stalwart_recovery_admin_password (new temporary credential) via
+      vault-backed host variables before running the migration.
+
+- name: Check management API authentication
+  ansible.builtin.uri:
+    url: "{{ stalwart_migrate_api_url }}/api/principal?limit=1"
+    method: GET
+    url_username: "{{ stalwart_admin_user }}"
+    url_password: "{{ stalwart_admin_password }}"
+    force_basic_auth: true
+    status_code: [200, 401]
+  register: stalwart_api_auth_check
+  no_log: true
+
+- name: Fail if admin credentials are rejected
+  ansible.builtin.assert:
+    that:
+      - stalwart_api_auth_check.status == 200
+    fail_msg: >-
+      Stalwart API rejected the admin credentials
+      (HTTP {{ stalwart_api_auth_check.status | default('?') }}).
+      Update stalwart_admin_password.
+
+- name: Ensure migration dependencies are present
+  ansible.builtin.package:
+    name: ["python3-venv", "xz-utils"]
+    state: present
+  become: true
+
+- name: Create migration directory
+  ansible.builtin.file:
+    path: "{{ stalwart_migrate_dir }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0700"
+  become: true
+
+- name: Create migration Python virtualenv
+  ansible.builtin.pip:
+    name: ["requests", "urllib3"]
+    virtualenv: "{{ stalwart_migrate_dir }}/.venv"
+    virtualenv_command: "python3 -m venv"
+  become: true
+
+- name: Download migration script for v{{ stalwart_update_version }}
+  ansible.builtin.get_url:
+    url: "{{ stalwart_migrate_script_url }}"
+    dest: "{{ stalwart_migrate_dir }}/migrate_v016.py"
+    mode: "0700"
+  become: true
+
+- name: Dump live v0.15 settings and principals
+  ansible.builtin.command: >-
+    {{ stalwart_migrate_dir }}/.venv/bin/python
+    {{ stalwart_migrate_dir }}/migrate_v016.py
+    dump
+    --url {{ stalwart_migrate_api_url }}
+    --username {{ stalwart_admin_user }}
+    --password {{ stalwart_admin_password }}
+    --settings {{ stalwart_migrate_dir }}/settings.json
+    --principals {{ stalwart_migrate_dir }}/principals.json
+  no_log: true
+  changed_when: true
+
+- name: Convert dump to v0.16 format
+  ansible.builtin.command: >-
+    {{ stalwart_migrate_dir }}/.venv/bin/python
+    {{ stalwart_migrate_dir }}/migrate_v016.py
+    convert
+    --settings {{ stalwart_migrate_dir }}/settings.json
+    --principals {{ stalwart_migrate_dir }}/principals.json
+    --config {{ stalwart_migrate_dir }}/config.json
+    --output {{ stalwart_migrate_dir }}/export.json
+    --unmigrated-output {{ stalwart_migrate_dir }}/unmigrated.txt
+  register: stalwart_migrate_convert
+  changed_when: true
+
+- name: Show conversion output
+  ansible.builtin.debug:
+    var: stalwart_migrate_convert.stdout_lines
+
+- name: Secure migration artifacts
+  ansible.builtin.file:
+    path: "{{ stalwart_migrate_dir }}/{{ item }}"
+    owner: root
+    group: root
+    mode: "0600"
+  loop:
+    - settings.json
+    - principals.json
+    - config.json
+    - export.json
+    - unmigrated.txt
+  become: true
+
+- name: Migration artifacts ready for review
+  ansible.builtin.debug:
+    msg: >-
+      Migration dump complete. Review the files in
+      {{ stalwart_migrate_dir }} (config.json, export.json and
+      unmigrated.txt for settings that must be recreated) before the
+      switchover window.

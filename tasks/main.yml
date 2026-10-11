@@ -7,8 +7,21 @@
     tasks_from: checkhostip
   when: not (common_skip_dns_check | default(false) | bool)
 
+- name: Read installed Stalwart version
+  ansible.builtin.command:
+    "{{ stalwart_install_dir }}/bin/stalwart --version"
+  register: stalwart_installed_version
+  changed_when: false
+  failed_when: false
+
+- name: Set installed version fact
+  ansible.builtin.set_fact:
+    stalwart_installed_version_number: >-
+      {{ stalwart_installed_version.stdout | default('0.0.0', true) }}
+
 - name: Include DKIM tasks
   ansible.builtin.include_tasks: dkim.yml
+  when: stalwart_installed_version_number is version('0.16', '<')
 
 - name: Include Stalwart installation tasks
   ansible.builtin.include_tasks: install.yml
@@ -19,9 +32,11 @@
 
 - name: Include Stalwart TLS configuration tasks
   ansible.builtin.include_tasks: tls.yml
+  when: stalwart_installed_version_number is version('0.16', '<')
 
 - name: Include Stalwart Piler relay configuration tasks
   ansible.builtin.include_tasks: piler.yml
+  when: stalwart_installed_version_number is version('0.16', '<')
 
 - name: Include Stalwart service management tasks
   ansible.builtin.include_tasks: service.yml

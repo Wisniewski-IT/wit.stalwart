@@ -1,15 +1,7 @@
 ---
 # Binary update for Stalwart (patch/minor releases).
-# Breaking upgrades (e.g. v0.15.x -> v0.16.x) require the manual migration
-# procedure from the upstream UPGRADING docs and are refused here.
-
-- name: Refuse breaking upgrade targets
-  ansible.builtin.fail:
-    msg: >-
-      Target {{ stalwart_update_version }} requires a manual migration
-      (see UPGRADING/v0_16.md). This task only handles binary swaps
-      within non-breaking releases.
-  when: stalwart_update_version is version('0.16', '>=')
+# Targets >= v0.16 use the offline migration procedure from
+# UPGRADING/v0_16.md instead of a binary swap (migrate_v016.yml).
 
 - name: Read installed Stalwart version
   ansible.builtin.command:
@@ -24,15 +16,21 @@
       - stalwart_version_result.stdout | length > 0
     fail_msg: Could not determine the installed Stalwart version.
 
+- name: Include v0.16 migration tasks
+  ansible.builtin.include_tasks: migrate_v016.yml
+  when: stalwart_update_version is version('0.16', '>=')
+
 - name: Skip update when already on target version
   ansible.builtin.debug:
     msg: "Stalwart already at {{ stalwart_update_version }}, skipping update."
   when: >-
+    stalwart_update_version is version('0.16', '<') and
     stalwart_version_result.stdout is version(
       stalwart_update_version, '==')
 
 - name: Update Stalwart binary
   when: >-
+    stalwart_update_version is version('0.16', '<') and
     stalwart_version_result.stdout is version(
       stalwart_update_version, '!=')
   block:
