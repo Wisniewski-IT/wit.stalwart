@@ -13,18 +13,23 @@
     msg: >-
       Stalwart {{ stalwart_version_result.stdout }} is on v0.16+,
       skipping migration tasks.
-  when: stalwart_version_result.stdout is version('0.16', '>=')
+  when: >-
+    stalwart_version_result.stdout is version('0.16', '>=') and
+    not stalwart_migrate_switchover_enable | bool
 
 - name: Migrate v0.15 to v0.16
-  when: stalwart_version_result.stdout is version('0.16', '<')
+  when: >-
+    stalwart_version_result.stdout is version('0.16', '<') or
+    stalwart_migrate_switchover_enable | bool
   block:
-    - name: Require installed v0.15.x for the v0.16 migration
+    - name: Require v0.15+ for the v0.16 migration
       ansible.builtin.assert:
         that:
           - stalwart_version_result.stdout is version('0.15', '>=')
         fail_msg: >-
-          The v0.16 migration tooling requires an installed v0.15.x,
-          found "{{ stalwart_version_result.stdout }}".
+          The v0.16 migration requires v0.15.x or a partially completed
+          v0.16 switchover, found
+          "{{ stalwart_version_result.stdout }}".
 
     - name: Require migration credentials
       ansible.builtin.assert:
@@ -193,6 +198,7 @@
               {{ stalwart_install_dir }}/data.v015-backup
             creates: "{{ stalwart_install_dir }}/data.v015-backup"
           become: true
+          when: stalwart_version_result.stdout is version('0.16', '<')
 
         - name: Back up v0.15 binary
           ansible.builtin.copy:
@@ -204,12 +210,16 @@
             force: false
             mode: "0755"
           become: true
+          when: stalwart_version_result.stdout is version('0.16', '<')
 
         - name: Download Stalwart {{ stalwart_update_version }}
           ansible.builtin.get_url:
             url: "{{ stalwart_update_download_url }}"
             dest: /tmp/stalwart-{{ stalwart_update_version }}.tar.gz
             mode: "0644"
+          when: >-
+            stalwart_version_result.stdout is version(
+              stalwart_update_version, '!=')
 
         - name: Install Stalwart {{ stalwart_update_version }}
           ansible.builtin.unarchive:
@@ -220,6 +230,9 @@
             group: "{{ stalwart_service_group }}"
             mode: "0755"
           become: true
+          when: >-
+            stalwart_version_result.stdout is version(
+              stalwart_update_version, '!=')
 
         - name: Verify installed binary version
           ansible.builtin.command:
