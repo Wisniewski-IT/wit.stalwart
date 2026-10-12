@@ -38,5 +38,8 @@
   ansible.builtin.include_tasks: piler.yml
   when: stalwart_installed_version_number is version('0.16', '<')
 
+- name: Include Stalwart logging tasks
+  ansible.builtin.include_tasks: logging.yml
+
 - name: Include Stalwart service management tasks
   ansible.builtin.include_tasks: service.yml

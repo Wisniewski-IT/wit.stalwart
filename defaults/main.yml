@@ -66,6 +66,12 @@ stalwart_acme_domains: ["{{ inventory_hostname }}"]
 stalwart_acme_cache_dir: "{{ stalwart_install_dir }}/etc/acme"
 stalwart_acme_renew_before: "30d"
 
+# Logging (file tracer writes date-suffixed files into this directory;
+# retention is handled by systemd-tmpfiles, not logrotate, because the
+# files are already rotated by name)
+stalwart_log_dir: "/var/log/stalwart"
+stalwart_log_retention_days: "30d"
+
 dkim_generate_enable: true
 
 # Piler archiving relay configuration

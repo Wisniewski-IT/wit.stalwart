@@ -1,0 +1,29 @@
+---
+# Stalwart log directory and retention
+
+- name: Ensure Stalwart log directory exists
+  ansible.builtin.file:
+    path: "{{ stalwart_log_dir }}"
+    state: directory
+    owner: "{{ stalwart_service_user }}"
+    group: "{{ stalwart_service_group }}"
+    mode: "0750"
+  become: true
+
+- name: Deploy log retention rule via systemd-tmpfiles
+  ansible.builtin.copy:
+    dest: "/etc/tmpfiles.d/{{ stalwart_service_name }}.conf"
+    content: >-
+      d {{ stalwart_log_dir }} 0750 {{ stalwart_service_user }}
+      {{ stalwart_service_group }} {{ stalwart_log_retention_days }}
+    owner: root
+    group: root
+    mode: "0644"
+  become: true
+  register: stalwart_tmpfiles_config
+
+- name: Apply tmpfiles rule
+  ansible.builtin.command:
+    systemd-tmpfiles --create "/etc/tmpfiles.d/{{ stalwart_service_name }}.conf"
+  become: true
+  when: stalwart_tmpfiles_config is changed
