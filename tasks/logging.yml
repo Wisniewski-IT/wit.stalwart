@@ -20,10 +20,9 @@
     group: root
     mode: "0644"
   become: true
-  register: stalwart_tmpfiles_config
 
 - name: Apply tmpfiles rule
   ansible.builtin.command:
     systemd-tmpfiles --create "/etc/tmpfiles.d/{{ stalwart_service_name }}.conf"
   become: true
-  when: stalwart_tmpfiles_config is changed
+  changed_when: false
