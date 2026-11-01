@@ -16,9 +16,14 @@
   become: true
 
 
+# v0.16+ runs on config.json instead of config.toml; either file marks
+# an existing installation.
 - name: Check if Stalwart is already installed
   ansible.builtin.stat:
-    path: "{{ stalwart_install_dir }}/etc/config.toml"
+    path: "{{ stalwart_install_dir }}/etc/{{ item }}"
+  loop:
+    - config.toml
+    - config.json
   register: stalwart_installed
   become: true
 
@@ -28,7 +33,9 @@
     dest: /usr/local/src/stalwart-install.sh
     mode: "0755"
   become: true
-  when: not (stalwart_installed.stat.exists | default(false))
+  when: >-
+    stalwart_installed.results
+    | selectattr('stat.exists') | list | length == 0
 
 - name: Run Stalwart installer (capture output to log)
   ansible.builtin.shell: >-
@@ -46,7 +53,9 @@
     executable: /bin/bash
   register: stalwart_install_result
   become: true
-  when: not (stalwart_installed.stat.exists | default(false))
+  when: >-
+    stalwart_installed.results
+    | selectattr('stat.exists') | list | length == 0
 
 - name: Ensure install log permissions
   ansible.builtin.file:

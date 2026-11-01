@@ -1,0 +1,596 @@
+---
+# v0.16.27 -> v1 migration via stalwartlabs/stalwart-migrate.
+# The tool copies the v0.16 data store into a new, empty v1 store and
+# never writes to the source, so incremental `run` passes are read-only
+# on the live server and cause no downtime. `stalwart-migrate prepare`
+# is interactive and must be run once by hand; the tasks below print
+# the exact command while answers.toml is missing.
+# The switchover phase (stalwart_migrate_v1_switchover_enable: true)
+# snapshots the settings for later comparison, stops the service, runs
+# `run --final`, swaps the binary and config.json and starts v1.
+# It causes mail downtime and is meant for a maintenance window only.
+
+- name: Note when migration is already done
+  ansible.builtin.debug:
+    msg: >-
+      Stalwart {{ stalwart_version_result.stdout }} is on v1+,
+      skipping v1 migration tasks.
+  when: >-
+    stalwart_version_result.stdout is version('1.0', '>=') and
+    not stalwart_migrate_v1_switchover_enable | bool
+
+- name: Note when the switchover flag is still set on v1
+  ansible.builtin.debug:
+    msg: >-
+      Stalwart {{ stalwart_version_result.stdout }} is already on v1.
+      Unset stalwart_migrate_v1_switchover_enable; the migration is
+      complete.
+  when: >-
+    stalwart_version_result.stdout is version('1.0', '>=') and
+    stalwart_migrate_v1_switchover_enable | bool
+
+- name: Migrate v0.16.27 to v1
+  when: stalwart_version_result.stdout is version('1.0', '<')
+  block:
+    - name: Require v0.16.27+ for the v1 migration
+      ansible.builtin.assert:
+        that:
+          - stalwart_version_result.stdout is version('0.16.27', '>=')
+          - stalwart_version_result.stdout is version('1.0', '<')
+        fail_msg: >-
+          stalwart-migrate requires source version v0.16.27, found
+          "{{ stalwart_version_result.stdout }}". Upgrade to 0.16.27
+          first (stalwart_update_version).
+
+    - name: Resolve service account ids for the target store
+      ansible.builtin.command: "id {{ stalwart_service_user }}"
+      register: stalwart_service_id
+      changed_when: false
+
+    - name: Set service uid/gid facts
+      ansible.builtin.set_fact:
+        stalwart_service_uid: >-
+          {{ stalwart_service_id.stdout
+             | regex_replace('.*uid=(\d+).*', '\1') }}
+        stalwart_service_gid: >-
+          {{ stalwart_service_id.stdout
+             | regex_replace('.*gid=(\d+).*', '\1') }}
+
+    - name: Ensure migration dependencies are present
+      ansible.builtin.package:
+        name: ["xz-utils"]
+        state: present
+      become: true
+
+    - name: Create migration state directory
+      ansible.builtin.file:
+        path: "{{ stalwart_migrate_v1_state_dir }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "0700"
+      become: true
+
+    - name: Create tool, cli and binary staging directories
+      ansible.builtin.file:
+        path: "{{ stalwart_migrate_v1_state_dir }}/{{ item }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "0700"
+      loop:
+        - tool
+        - cli
+        - bin
+      become: true
+
+    - name: Download stalwart-migrate {{ stalwart_migrate_v1_tool_version }}
+      ansible.builtin.get_url:
+        url: "{{ stalwart_migrate_v1_download_url }}"
+        dest: >-
+          /tmp/stalwart-migrate-{{ stalwart_migrate_v1_tool_version }}.tar.xz
+        mode: "0644"
+
+    - name: Extract stalwart-migrate archive
+      ansible.builtin.unarchive:
+        src: >-
+          /tmp/stalwart-migrate-{{ stalwart_migrate_v1_tool_version }}.tar.xz
+        dest: "{{ stalwart_migrate_v1_state_dir }}/tool"
+        remote_src: true
+        extra_opts: ["--strip-components=1"]
+        creates: "{{ stalwart_migrate_v1_state_dir }}/tool/stalwart-migrate"
+      become: true
+
+    - name: Install stalwart-migrate binary
+      ansible.builtin.copy:
+        src: "{{ stalwart_migrate_v1_state_dir }}/tool/stalwart-migrate"
+        dest: "{{ stalwart_install_dir }}/bin/stalwart-migrate"
+        remote_src: true
+        owner: "{{ stalwart_service_user }}"
+        group: "{{ stalwart_service_group }}"
+        mode: "0755"
+      become: true
+
+    - name: Download stalwart-cli v{{ stalwart_cli_version }}
+      ansible.builtin.get_url:
+        url: "{{ stalwart_cli_download_url }}"
+        dest: /tmp/stalwart-cli-{{ stalwart_cli_version }}.tar.xz
+        mode: "0644"
+
+    - name: Extract stalwart-cli archive
+      ansible.builtin.unarchive:
+        src: /tmp/stalwart-cli-{{ stalwart_cli_version }}.tar.xz
+        dest: "{{ stalwart_migrate_v1_state_dir }}/cli"
+        remote_src: true
+        extra_opts: ["--strip-components=1"]
+        creates: "{{ stalwart_migrate_v1_state_dir }}/cli/stalwart-cli"
+      become: true
+
+    - name: Install stalwart-cli binary
+      ansible.builtin.copy:
+        src: "{{ stalwart_migrate_v1_state_dir }}/cli/stalwart-cli"
+        dest: "{{ stalwart_install_dir }}/bin/stalwart-cli"
+        remote_src: true
+        owner: "{{ stalwart_service_user }}"
+        group: "{{ stalwart_service_group }}"
+        mode: "0755"
+      become: true
+
+    - name: Write v1 target store configuration
+      ansible.builtin.copy:
+        dest: "{{ stalwart_migrate_v1_target_config_file }}"
+        content: "{{ stalwart_migrate_v1_target_store | to_json }}"
+        owner: "{{ stalwart_service_user }}"
+        group: "{{ stalwart_service_group }}"
+        mode: "0640"
+      become: true
+
+    - name: Check for recorded prepare answers
+      ansible.builtin.stat:
+        path: "{{ stalwart_migrate_v1_state_dir }}/answers.toml"
+      register: stalwart_migrate_v1_answers
+      become: true
+
+    - name: Require interactive prepare before migrating
+      ansible.builtin.assert:
+        that:
+          - stalwart_migrate_v1_answers.stat.exists
+        fail_msg: >-
+          stalwart-migrate prepare is interactive and must be run once
+          on the host as root (read-only on v0.16, no downtime):
+          {{ stalwart_install_dir }}/bin/stalwart-migrate prepare
+          --source {{ stalwart_install_dir }}/etc/config.json
+          --state {{ stalwart_migrate_v1_state_dir }}
+          It records answers.toml in the state directory, then re-run
+          this playbook.
+
+    - name: Validate prepare answers
+      ansible.builtin.command: >-
+        {{ stalwart_install_dir }}/bin/stalwart-migrate prepare
+        --non-interactive
+        --source {{ stalwart_install_dir }}/etc/config.json
+        --state {{ stalwart_migrate_v1_state_dir }}
+      register: stalwart_migrate_v1_prepare
+      changed_when: false
+      failed_when: stalwart_migrate_v1_prepare.rc != 0
+
+    - name: Run incremental migration copy (read-only on v0.16)
+      ansible.builtin.command: >-
+        {{ stalwart_install_dir }}/bin/stalwart-migrate run
+        --source {{ stalwart_install_dir }}/etc/config.json
+        --target {{ stalwart_migrate_v1_target_config_file }}
+        --state {{ stalwart_migrate_v1_state_dir }}
+        --owner {{ stalwart_service_uid }}:{{ stalwart_service_gid }}
+        {{ ("--max-ops-per-sec " ~ stalwart_migrate_v1_rate_limit)
+           if stalwart_migrate_v1_rate_limit | length > 0 else "" }}
+      register: stalwart_migrate_v1_run
+      changed_when: stalwart_migrate_v1_run.rc == 0
+      async: "{{ stalwart_migrate_v1_run_timeout }}"
+      poll: 60
+
+    - name: Show incremental run output
+      ansible.builtin.debug:
+        var: stalwart_migrate_v1_run.stdout_lines
+
+    - name: Show migration status
+      ansible.builtin.command: >-
+        {{ stalwart_install_dir }}/bin/stalwart-migrate status
+        --state {{ stalwart_migrate_v1_state_dir }}
+      register: stalwart_migrate_v1_status
+      changed_when: false
+      failed_when: false
+
+    - name: Report migration status
+      ansible.builtin.debug:
+        var: stalwart_migrate_v1_status.stdout_lines
+
+    - name: List reported errors
+      ansible.builtin.command: >-
+        {{ stalwart_install_dir }}/bin/stalwart-migrate report
+        --state {{ stalwart_migrate_v1_state_dir }}
+        --severity error
+      register: stalwart_migrate_v1_errors
+      changed_when: false
+      failed_when: false
+
+    - name: Show reported errors
+      ansible.builtin.debug:
+        var: stalwart_migrate_v1_errors.stdout_lines
+      when: stalwart_migrate_v1_errors.stdout | length > 0
+
+    - name: Download Stalwart for switchover v{{ stalwart_update_version }}
+      ansible.builtin.get_url:
+        url: "{{ stalwart_update_download_url }}"
+        dest: /tmp/stalwart-{{ stalwart_update_version }}.tar.gz
+        mode: "0644"
+
+    - name: Pre-stage v1 binary
+      ansible.builtin.unarchive:
+        src: /tmp/stalwart-{{ stalwart_update_version }}.tar.gz
+        dest: "{{ stalwart_migrate_v1_state_dir }}/bin"
+        remote_src: true
+        creates: "{{ stalwart_migrate_v1_state_dir }}/bin/stalwart"
+      become: true
+
+    - name: Migration artifacts ready
+      ansible.builtin.debug:
+        msg: >-
+          Incremental migration runs are safe to repeat while v0.16
+          serves mail. For the maintenance window set
+          stalwart_migrate_v1_switchover_enable: true; that stops
+          v0.16, runs the final copy, installs
+          {{ stalwart_update_version }} and starts v1.
+      when: not stalwart_migrate_v1_switchover_enable | bool
+
+    - name: Switchover to v1 (downtime)
+      when: stalwart_migrate_v1_switchover_enable | bool
+      block:
+        - name: Check management API authentication on v0.16
+          ansible.builtin.command:
+            "{{ stalwart_install_dir }}/bin/stalwart-cli query Domain"
+          environment:
+            STALWART_URL: "{{ stalwart_migrate_api_url }}"
+            STALWART_USER: "{{ stalwart_admin_user }}"
+            STALWART_PASSWORD: "{{ stalwart_admin_password }}"
+          register: stalwart_v1_api_auth_check
+          failed_when: false
+          changed_when: false
+
+        - name: Fail if admin credentials are rejected
+          ansible.builtin.assert:
+            that:
+              - stalwart_v1_api_auth_check.rc == 0
+            fail_msg: >-
+              Stalwart API rejected the admin credentials for
+              {{ stalwart_admin_user }}
+              ({{ stalwart_v1_api_auth_check.stderr |
+                   default('no output') }}). The settings
+              before/after comparison needs working credentials;
+              update stalwart_admin_user and
+              vault_stalwart_admin_password.
+
+        - name: Baseline object dump before stopping v0.16
+          ansible.builtin.command: >-
+            {{ stalwart_install_dir }}/bin/stalwart-cli
+            query {{ item }} --json
+          environment:
+            STALWART_URL: "{{ stalwart_migrate_api_url }}"
+            STALWART_USER: "{{ stalwart_admin_user }}"
+            STALWART_PASSWORD: "{{ stalwart_admin_password }}"
+          loop: "{{ stalwart_migrate_v1_query_objects }}"
+          register: stalwart_v1_baseline_query
+          failed_when: false
+          changed_when: false
+
+        - name: Baseline singleton dump before stopping v0.16
+          ansible.builtin.command:
+            "{{ stalwart_install_dir }}/bin/stalwart-cli get {{ item }} --json"
+          environment:
+            STALWART_URL: "{{ stalwart_migrate_api_url }}"
+            STALWART_USER: "{{ stalwart_admin_user }}"
+            STALWART_PASSWORD: "{{ stalwart_admin_password }}"
+          loop: "{{ stalwart_migrate_v1_get_objects }}"
+          register: stalwart_v1_baseline_get
+          failed_when: false
+          changed_when: false
+
+        - name: Store baseline dump
+          ansible.builtin.set_fact:
+            stalwart_v1_baseline: >-
+              {{ (stalwart_v1_baseline_query.results
+                  | map(attribute='stdout') | list)
+                 + (stalwart_v1_baseline_get.results
+                    | map(attribute='stdout') | list) }}
+
+        - name: Stop Stalwart service for final copy
+          ansible.builtin.systemd:
+            name: "{{ stalwart_service_name }}"
+            state: stopped
+          become: true
+
+        - name: Wait for Stalwart process to exit
+          ansible.builtin.command: pgrep -x stalwart
+          register: stalwart_proc
+          until: stalwart_proc.rc != 0
+          retries: 30
+          delay: 2
+          failed_when: false
+          changed_when: false
+
+        - name: Mark service as stopped for rescue handling
+          ansible.builtin.set_fact:
+            stalwart_v1_stopped: true
+
+        - name: Back up v0.16 binary
+          ansible.builtin.copy:
+            src: "{{ stalwart_install_dir }}/bin/stalwart"
+            dest: >-
+              {{ stalwart_install_dir ~ "/bin/stalwart.v"
+                 ~ stalwart_version_result.stdout ~ ".bak" }}
+            remote_src: true
+            force: false
+            mode: "0755"
+          become: true
+
+        - name: Back up v0.16 etc directory
+          ansible.builtin.command:
+            cmd: >-
+              cp -a {{ stalwart_install_dir }}/etc
+              {{ stalwart_install_dir }}/etc.v016-backup
+            creates: "{{ stalwart_install_dir }}/etc.v016-backup"
+          become: true
+
+        - name: Run final migration copy with v0.16 stopped
+          ansible.builtin.command: >-
+            {{ stalwart_install_dir }}/bin/stalwart-migrate run --final
+            --yes
+            --source {{ stalwart_install_dir }}/etc/config.json
+            --target {{ stalwart_migrate_v1_target_config_file }}
+            --state {{ stalwart_migrate_v1_state_dir }}
+            --owner {{ stalwart_service_uid }}:{{ stalwart_service_gid }}
+          register: stalwart_migrate_v1_final
+          changed_when: stalwart_migrate_v1_final.rc == 0
+          async: "{{ stalwart_migrate_v1_run_timeout }}"
+          poll: 60
+
+        - name: Show final run output
+          ansible.builtin.debug:
+            var: stalwart_migrate_v1_final.stdout_lines
+
+        - name: List final run errors
+          ansible.builtin.command: >-
+            {{ stalwart_install_dir }}/bin/stalwart-migrate report
+            --state {{ stalwart_migrate_v1_state_dir }}
+            --severity error
+          register: stalwart_migrate_v1_final_errors
+          changed_when: false
+          failed_when: false
+
+        - name: Show final run errors
+          ansible.builtin.debug:
+            var: stalwart_migrate_v1_final_errors.stdout_lines
+          when: stalwart_migrate_v1_final_errors.stdout | length > 0
+
+        - name: Verify every account before starting v1
+          ansible.builtin.command: >-
+            {{ stalwart_install_dir }}/bin/stalwart-migrate verify
+            --full
+            --source {{ stalwart_install_dir }}/etc/config.json
+            --target {{ stalwart_migrate_v1_target_config_file }}
+            --state {{ stalwart_migrate_v1_state_dir }}
+          register: stalwart_migrate_v1_verify
+          changed_when: false
+          failed_when: stalwart_migrate_v1_verify.rc != 0
+          async: "{{ stalwart_migrate_v1_run_timeout }}"
+          poll: 60
+          when: stalwart_migrate_v1_verify_full | bool
+
+        - name: Show verification result
+          ansible.builtin.debug:
+            var: stalwart_migrate_v1_verify.stdout_lines
+          when: stalwart_migrate_v1_verify_full | bool
+
+        - name: Mark point of no return for automatic revert
+          ansible.builtin.set_fact:
+            stalwart_v1_swapped: true
+
+        - name: Install Stalwart {{ stalwart_update_version }}
+          ansible.builtin.copy:
+            src: "{{ stalwart_migrate_v1_state_dir }}/bin/stalwart"
+            dest: "{{ stalwart_install_dir }}/bin/stalwart"
+            remote_src: true
+            owner: "{{ stalwart_service_user }}"
+            group: "{{ stalwart_service_group }}"
+            mode: "0755"
+          become: true
+
+        - name: Verify installed binary version
+          ansible.builtin.command:
+            "{{ stalwart_install_dir }}/bin/stalwart --version"
+          register: stalwart_new_version
+          changed_when: false
+
+        - name: Confirm binary swap succeeded
+          ansible.builtin.assert:
+            that:
+              - >-
+                stalwart_new_version.stdout is version(
+                  stalwart_update_version, '==')
+            fail_msg: >-
+              Expected {{ stalwart_update_version }} but found
+              {{ stalwart_new_version.stdout }}.
+
+        - name: Install v1 store configuration
+          ansible.builtin.copy:
+            src: "{{ stalwart_migrate_v1_target_config_file }}"
+            dest: "{{ stalwart_install_dir }}/etc/config.json"
+            remote_src: true
+            owner: "{{ stalwart_service_user }}"
+            group: "{{ stalwart_service_group }}"
+            mode: "0640"
+            backup: true
+          become: true
+
+        - name: Start Stalwart on v1
+          ansible.builtin.systemd:
+            name: "{{ stalwart_service_name }}"
+            state: started
+            enabled: true
+          become: true
+
+        - name: Wait for management endpoint
+          ansible.builtin.wait_for:
+            host: 127.0.0.1
+            port: 8080
+            delay: 5
+            timeout: 600
+
+        - name: Object dump after v1 start
+          ansible.builtin.command: >-
+            {{ stalwart_install_dir }}/bin/stalwart-cli
+            query {{ item }} --json
+          environment:
+            STALWART_URL: "{{ stalwart_migrate_api_url }}"
+            STALWART_USER: "{{ stalwart_admin_user }}"
+            STALWART_PASSWORD: "{{ stalwart_admin_password }}"
+          loop: "{{ stalwart_migrate_v1_query_objects }}"
+          register: stalwart_v1_after_query
+          failed_when: false
+          changed_when: false
+
+        - name: Singleton dump after v1 start
+          ansible.builtin.command:
+            "{{ stalwart_install_dir }}/bin/stalwart-cli get {{ item }} --json"
+          environment:
+            STALWART_URL: "{{ stalwart_migrate_api_url }}"
+            STALWART_USER: "{{ stalwart_admin_user }}"
+            STALWART_PASSWORD: "{{ stalwart_admin_password }}"
+          loop: "{{ stalwart_migrate_v1_get_objects }}"
+          register: stalwart_v1_after_get
+          failed_when: false
+          changed_when: false
+
+        - name: Store post-migration dump
+          ansible.builtin.set_fact:
+            stalwart_v1_after: >-
+              {{ (stalwart_v1_after_query.results
+                  | map(attribute='stdout') | list)
+                 + (stalwart_v1_after_get.results
+                    | map(attribute='stdout') | list) }}
+
+        - name: Confirm settings object counts survived
+          ansible.builtin.assert:
+            that:
+              - >-
+                (stalwart_v1_after_query.results[item].stdout_lines
+                 | default([]) | length)
+                >=
+                (stalwart_v1_baseline_query.results[item].stdout_lines
+                 | default([]) | length)
+            fail_msg: >-
+              {{ stalwart_migrate_v1_query_objects[item] }} has fewer
+              objects after the migration than before
+              ({{ stalwart_v1_baseline_query.results[item].stdout_lines
+                  | default([]) | length }} -> {{
+                  stalwart_v1_after_query.results[item].stdout_lines
+                  | default([]) | length }}). Review the report:
+              {{ stalwart_install_dir }}/bin/stalwart-migrate report
+              --state {{ stalwart_migrate_v1_state_dir }}.
+          loop: >-
+            {{ range(0, stalwart_migrate_v1_query_objects | length)
+               | list }}
+
+        - name: Confirm DKIM, TLS/ACME and Piler settings survived
+          ansible.builtin.assert:
+            that:
+              - >-
+                item not in (stalwart_v1_baseline | join('\n')) or
+                item in (stalwart_v1_after | join('\n'))
+            fail_msg: >-
+              "{{ item }}" was present in the v0.16 settings dump
+              but is missing after the v1 migration. Review the
+              report: {{ stalwart_install_dir }}/bin/stalwart-migrate
+              report --state {{ stalwart_migrate_v1_state_dir }}.
+          loop: >-
+            {{ stalwart_migrate_v1_verify_markers
+               | flatten | select('string') | select('truthy') | list }}
+
+        - name: Check TLS certificate served on IMAPS
+          ansible.builtin.shell: |
+            set -o pipefail
+            echo | openssl s_client -connect 127.0.0.1:993 \
+              -servername {{ inventory_hostname }} 2>/dev/null \
+              | openssl x509 -noout -subject -issuer
+          args:
+            executable: /bin/bash
+          register: stalwart_v1_tls_check
+          changed_when: false
+          failed_when: false
+
+        - name: Show served certificate
+          ansible.builtin.debug:
+            var: stalwart_v1_tls_check.stdout_lines
+
+        - name: Show listening sockets after migration
+          ansible.builtin.command: ss -tlnp
+          register: stalwart_listeners
+          changed_when: false
+
+        - name: Report bound ports
+          ansible.builtin.debug:
+            var: stalwart_listeners.stdout_lines
+
+        - name: Switchover complete
+          ansible.builtin.debug:
+            msg: >-
+              Stalwart is now on v{{ stalwart_update_version }}. The
+              v0.16 store at {{ stalwart_install_dir }}/data and the
+              v0.16 binary backup stay untouched; until v1 has served
+              users, reverting means reinstalling the old binary and
+              config.json and restarting. Afterwards, use
+              stalwart-migrate rollback with the state in
+              {{ stalwart_migrate_v1_state_dir }}. Expect OAuth
+              re-logins, one DAV refetch per client and a full-text
+              index rebuild. Keep the state directory for rollback
+              and reporting.
+      rescue:
+        - name: Restore v0.16 binary after failed switchover
+          ansible.builtin.copy:
+            src: >-
+              {{ stalwart_install_dir ~ "/bin/stalwart.v"
+                 ~ stalwart_version_result.stdout ~ ".bak" }}
+            dest: "{{ stalwart_install_dir }}/bin/stalwart"
+            remote_src: true
+            force: true
+            mode: "0755"
+          become: true
+          when: stalwart_v1_swapped | default(false) | bool
+
+        - name: Restore v0.16 config after failed switchover
+          ansible.builtin.copy:
+            src: >-
+              {{ stalwart_install_dir }}/etc.v016-backup/config.json
+            dest: "{{ stalwart_install_dir }}/etc/config.json"
+            remote_src: true
+            force: true
+            owner: "{{ stalwart_service_user }}"
+            group: "{{ stalwart_service_group }}"
+            mode: "0640"
+          become: true
+          when: stalwart_v1_swapped | default(false) | bool
+
+        - name: Restart v0.16 after failed switchover
+          ansible.builtin.systemd:
+            name: "{{ stalwart_service_name }}"
+            state: started
+          become: true
+          when: stalwart_v1_stopped | default(false) | bool
+
+        - name: Report failed switchover
+          ansible.builtin.fail:
+            msg: >-
+              The v1 switchover failed{{ stalwart_v1_stopped |
+                default(false) | bool | ternary(
+                  "; v0.16 was restored and restarted", "") }}.
+              Investigate the error above and the reports in
+              {{ stalwart_migrate_v1_state_dir }} before retrying.

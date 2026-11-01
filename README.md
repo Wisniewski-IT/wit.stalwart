@@ -59,11 +59,22 @@ before rerunning.
 
 1. Include `wit.dnstools`'s `checkhostip` task unless
    `common_skip_dns_check | default(false) | bool` is true.
-2. Include `dkim.yml`.
-3. Include `install.yml`.
-4. Include `tls.yml`.
-5. Include `piler.yml`.
-6. Include `service.yml`.
+2. Read the installed Stalwart version into
+   `stalwart_installed_version_number`.
+3. Include `dkim.yml` when the installed version is below v0.16.
+4. Include `install.yml`.
+5. Include `update.yml` when `stalwart_update_enable | bool`. The update
+   tasks in turn include `migrate_v016.yml` for a v0.16 target and
+   `migrate_v1.yml` for a v1 target.
+6. Include `tls.yml` when the installed version is below v0.16.
+7. Include `piler.yml` when the installed version is below v0.16.
+8. Include `logging.yml`.
+9. Include `service.yml`.
+
+On v0.16 and later, settings live in the data store instead of
+`config.toml`, so the file-based DKIM, TLS/ACME and Piler tasks are
+skipped; those objects are managed through the WebUI/API and carried
+across by the migration tooling.
 
 The role's tasks run on the managed host unless a task explicitly delegates to
 localhost. DKIM vault-file creation and updates are delegated to `localhost`.
@@ -87,7 +98,8 @@ undefined inputs.
 The installer downloads `https://get.stalw.art/install.sh` to
 `/usr/local/src/stalwart-install.sh` mode `0755`. It installs `curl` and
 `ca-certificates`, creates the install directory mode `0755`, and runs the
-installer only when `<stalwart_install_dir>/etc/config.toml` does not exist.
+installer only when neither `<stalwart_install_dir>/etc/config.toml` nor
+`config.json` exists (v0.16+ runs on `config.json`).
 
 The installer output is written to `<stalwart_install_dir>/install.log`, whose
 mode is set to `0640`. The role parses the generated administrator password
@@ -201,6 +213,61 @@ It notifies the `restart stalwart` handler when the block changes.
 The role does not deploy Piler. A Sieve rule or equivalent Stalwart mail rule
 must direct copies to the relay domain; that configuration is outside this
 role.
+
+### Updates and migrations
+
+|| Variable | Default | Description |
+| --- | --- | --- |
+| `stalwart_update_enable` | `false` | Include `update.yml`. |
+| `stalwart_update_version` | `""` | Target version for update/migration. |
+| `stalwart_update_backup_data` | `false` | Archive the data directory before a binary swap. |
+| `stalwart_update_download_url` | `stalwartlabs/stalwart` release asset | Download URL for the target binary. |
+
+`update.yml` swaps the binary only within a release line (0.x before
+v0.16, 0.16.x, 1.x). Crossing into v0.16 delegates to `migrate_v016.yml`
+(dump/convert settings, gated recovery-mode switchover). Crossing into
+v1 delegates to `migrate_v1.yml`.
+
+#### v0.16.27 to v1 migration
+
+|| Variable | Default | Description |
+| --- | --- | --- |
+| `stalwart_migrate_v1_tool_version` | `1.0.4` | stalwart-migrate release to install. |
+| `stalwart_migrate_v1_state_dir` | `{{ stalwart_migrate_dir }}/v1` | State directory (answers, progress, reports). |
+| `stalwart_migrate_v1_target_dir` | `{{ stalwart_install_dir }}/data-v1` | New, empty v1 RocksDB store. |
+| `stalwart_migrate_v1_target_config_file` | `{{ stalwart_install_dir }}/etc/config-v1.json` | v1 bootstrap config, installed as `config.json` at switchover. |
+| `stalwart_migrate_v1_target_store` | RocksDb at `stalwart_migrate_v1_target_dir` | Target store definition (change for PostgreSQL/MySQL targets). |
+| `stalwart_migrate_v1_rate_limit` | `""` | Optional `--max-ops-per-sec` for incremental runs. |
+| `stalwart_migrate_v1_run_timeout` | `7200` | Async timeout (seconds) for migration runs. |
+| `stalwart_migrate_v1_verify_full` | `false` | Run `verify --full` before starting v1. |
+| `stalwart_migrate_v1_switchover_enable` | `false` | Downtime gate: stops v0.16, runs the final copy, swaps binary/config, starts v1. |
+| `stalwart_migrate_v1_query_objects` | DkimSignature, PublicKey, AcmeProvider, Certificate, MtaRoute, Domain | Object types dumped via `stalwart-cli query` before and after switchover and compared by count. |
+| `stalwart_migrate_v1_get_objects` | MtaStageRcpt | Singleton objects fetched via `stalwart-cli get` before and after switchover. |
+| `stalwart_migrate_v1_verify_markers` | DKIM/ACME/Piler-derived strings | Strings that must survive in the post-migration snapshot. |
+
+The migration is a copy: `stalwart-migrate` reads the v0.16 store
+read-only and writes a new v1 store. Sequence:
+
+1. Set `stalwart_update_version` to the v1 release and run the playbook.
+   It installs `stalwart-migrate`, writes the v1 target config and stops
+   while `answers.toml` is missing.
+2. Run the interactive step once on the host as root (read-only, no
+   downtime): `stalwart-migrate prepare --source
+   /opt/stalwart/etc/config.json --state /opt/stalwart/migration/v1`.
+3. Re-run the playbook for incremental `run` passes; repeat as often as
+   needed while v0.16 keeps serving mail.
+4. For the maintenance window set
+   `stalwart_migrate_v1_switchover_enable: true`. The switchover takes a
+   settings snapshot, stops v0.16, runs `run --final`, installs the v1
+   binary and `config.json`, starts v1 and compares the snapshot so
+   DKIM, ACME and Piler objects are proven present. It fails before the
+   service stops when the `stalwart_admin_password` credentials are
+   rejected.
+
+Rollback: the v0.16 store is never modified, so before v1 serves users
+a revert is binary/config swap-back plus restart; after v1 has served,
+`stalwart-migrate rollback` rebuilds a v0.16 store from the same state
+directory. Keep `stalwart_migrate_v1_state_dir` until v0.16 is retired.
 
 ## Tags, handlers, and execution
 

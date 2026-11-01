@@ -6,16 +6,16 @@ stalwart_service_name: "stalwart"
 stalwart_service_user: "stalwart"
 stalwart_service_group: "stalwart"
 
-# Binary update (minor/patch upgrades only)
-# Breaking upgrades (e.g. v0.15 -> v0.16) require the manual migration
-# procedure from the UPGRADING docs and are refused by the update task.
+# Binary update (minor/patch upgrades within a release line)
+# Crossing into v0.16 or v1 is handled by the migration tasks
+# (migrate_v016.yml / migrate_v1.yml), not by a binary swap.
 stalwart_update_enable: false
 stalwart_update_version: ""
 stalwart_update_backup_data: false
 stalwart_update_arch: >-
   {{ "x86_64" if ansible_facts["architecture"] == "x86_64" else "aarch64" }}
 stalwart_update_download_url: >-
-  {{ "https://github.com/stalwartlabs/mail-server/releases/download/v"
+  {{ "https://github.com/stalwartlabs/stalwart/releases/download/v"
      ~ stalwart_update_version
      ~ "/stalwart-" ~ stalwart_update_arch
      ~ "-unknown-linux-gnu.tar.gz" }}
@@ -35,12 +35,59 @@ stalwart_migrate_script_url: >-
   {{ "https://raw.githubusercontent.com/stalwartlabs/stalwart/refs/tags/v"
      ~ stalwart_update_version
      ~ "/resources/scripts/migrate_v016.py" }}
-stalwart_cli_version: "1.0.13"
+stalwart_cli_version: "1.0.14"
 stalwart_cli_download_url: >-
   {{ "https://github.com/stalwartlabs/cli/releases/download/v"
      ~ stalwart_cli_version
      ~ "/stalwart-cli-" ~ stalwart_update_arch
      ~ "-unknown-linux-gnu.tar.xz" }}
+
+# v0.16.27 -> v1 migration (stalwartlabs/stalwart-migrate)
+# The tool copies the v0.16 data store into a new, empty v1 store
+# without modifying the source, so incremental `run` passes are safe
+# against the live server. `stalwart-migrate prepare` is interactive
+# and must be run once by hand; the task prints the exact command.
+stalwart_migrate_v1_tool_version: "1.0.4"
+stalwart_migrate_v1_download_url: >-
+  {{ "https://github.com/stalwartlabs/stalwart-migrate/releases/download/v"
+     ~ stalwart_migrate_v1_tool_version
+     ~ "/stalwart-migrate-" ~ stalwart_update_arch
+     ~ "-unknown-linux-gnu.tar.xz" }}
+stalwart_migrate_v1_state_dir: "{{ stalwart_migrate_dir }}/v1"
+stalwart_migrate_v1_target_dir: "{{ stalwart_install_dir }}/data-v1"
+stalwart_migrate_v1_target_config_file:
+  "{{ stalwart_install_dir }}/etc/config-v1.json"
+stalwart_migrate_v1_target_store:
+  "@type": "RocksDb"
+  path: "{{ stalwart_migrate_v1_target_dir }}"
+# Optional --max-ops-per-sec rate limit for incremental runs.
+stalwart_migrate_v1_rate_limit: ""
+stalwart_migrate_v1_run_timeout: 7200
+stalwart_migrate_v1_verify_full: false
+# Enable only for the maintenance window: stops v0.16, runs the final
+# copy, swaps the binary and config.json and starts v1. Causes downtime.
+stalwart_migrate_v1_switchover_enable: false
+# Settings objects compared before/after switchover via stalwart-cli to
+# confirm they survived the migration. `query`able objects are compared
+# by count; singletons are fetched with `get`.
+stalwart_migrate_v1_query_objects:
+  - DkimSignature
+  - PublicKey
+  - AcmeProvider
+  - Certificate
+  - MtaRoute
+  - Domain
+stalwart_migrate_v1_get_objects:
+  - MtaStageRcpt
+# Strings that must appear in the post-switchover snapshot when they
+# were present before (DKIM selector/domains, ACME provider/domains,
+# Piler relay). Extend in host_vars when needed.
+stalwart_migrate_v1_verify_markers: >-
+  {{ [dkim_selector | default('')]
+     + (dkim_domains | default([]))
+     + ([stalwart_acme_provider] if stalwart_acme_enable | bool else [])
+     + (stalwart_acme_domains if stalwart_acme_enable | bool else [])
+     + ["piler-archive", stalwart_piler_relay_domain] }}
 
 # TLS configuration
 stalwart_tls_enable: true

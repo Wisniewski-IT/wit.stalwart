@@ -1,7 +1,8 @@
 ---
-# Binary update for Stalwart (patch/minor releases).
-# Targets >= v0.16 use the offline migration procedure from
-# UPGRADING/v0_16.md instead of a binary swap (migrate_v016.yml).
+# Binary update for Stalwart (patch/minor releases within a release
+# line). Crossing into v0.16 uses the migration procedure from
+# UPGRADING/v0_16.md (migrate_v016.yml); crossing into v1 uses
+# stalwart-migrate (migrate_v1.yml).
 
 - name: Read installed Stalwart version
   ansible.builtin.command:
@@ -18,21 +19,42 @@
 
 - name: Include v0.16 migration tasks
   ansible.builtin.include_tasks: migrate_v016.yml
-  when: stalwart_update_version is version('0.16', '>=')
+  when: >-
+    stalwart_update_version is version('0.16', '>=') and
+    stalwart_update_version is version('1.0', '<')
+
+- name: Include v1 migration tasks
+  ansible.builtin.include_tasks: migrate_v1.yml
+  when: stalwart_update_version is version('1.0', '>=')
+
+# Binary swaps stay within a release line: 0.x before 0.16, 0.16.x and
+# 1.x. Crossing into 0.16 or into v1 goes through the migration tasks.
+- name: Determine whether a binary swap is possible
+  ansible.builtin.set_fact:
+    stalwart_binary_update: >-
+      {{ stalwart_version_result.stdout is version(
+           stalwart_update_version, '!=') and
+        not stalwart_migrate_switchover_enable | bool and
+        not stalwart_migrate_v1_switchover_enable | bool and (
+        (stalwart_version_result.stdout is version('0.16', '<') and
+         stalwart_update_version is version('0.16', '<')) or
+        (stalwart_version_result.stdout is version('0.16', '>=') and
+         stalwart_version_result.stdout is version('1.0', '<') and
+         stalwart_update_version is version('0.16', '>=') and
+         stalwart_update_version is version('1.0', '<')) or
+        (stalwart_version_result.stdout is version('1.0', '>=') and
+         stalwart_update_version is version('1.0', '>='))
+      ) }}
 
 - name: Skip update when already on target version
   ansible.builtin.debug:
     msg: "Stalwart already at {{ stalwart_update_version }}, skipping update."
   when: >-
-    stalwart_update_version is version('0.16', '<') and
     stalwart_version_result.stdout is version(
       stalwart_update_version, '==')
 
 - name: Update Stalwart binary
-  when: >-
-    stalwart_update_version is version('0.16', '<') and
-    stalwart_version_result.stdout is version(
-      stalwart_update_version, '!=')
+  when: stalwart_binary_update | bool
   block:
     - name: Back up current binary
       ansible.builtin.copy:
