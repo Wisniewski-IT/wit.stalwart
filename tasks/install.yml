@@ -31,6 +31,7 @@
   ansible.builtin.get_url:
     url: https://get.stalw.art/install.sh
     dest: /usr/local/src/stalwart-install.sh
+    checksum: "{{ stalwart_install_script_checksum }}"
     mode: "0755"
   become: true
   when: >-
@@ -47,7 +48,7 @@
     else
       sh /usr/local/src/stalwart-install.sh {{ stalwart_install_dir }}
       {{ '--fdb' if (stalwart_with_fdb | bool) else '' }}
-    fi 2>&1 | tee "{{ stalwart_install_dir }}/install.log"
+    fi 2>&1 | sed -E "s/password '[^']*'/password 'REDACTED'/g" | tee "{{ stalwart_install_dir }}/install.log"
   args:
     creates: "{{ stalwart_install_dir }}/etc/config.toml"
     executable: /bin/bash
@@ -106,7 +107,7 @@
          | default('') }}
   when: stalwart_install_log is defined and stalwart_install_log is not skipped
 
-- name: Show initial admin credentials
+- name: Show initial admin credentials (masked)
   ansible.builtin.debug:
     msg:
       - >-
